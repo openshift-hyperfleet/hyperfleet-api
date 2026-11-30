@@ -1,0 +1,219 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	. "github.com/onsi/gomega"
+	hfl "github.com/openshift-hyperfleet/hyperfleet-logger"
+
+	"github.com/openshift-hyperfleet/hyperfleet-api/pkg/api/openapi"
+	"github.com/openshift-hyperfleet/hyperfleet-api/pkg/db"
+	"github.com/openshift-hyperfleet/hyperfleet-api/pkg/db/mocks"
+	"github.com/openshift-hyperfleet/hyperfleet-api/pkg/errors"
+	"github.com/openshift-hyperfleet/hyperfleet-api/pkg/logger"
+)
+
+const (
+	recoveryTestPath     = "/api/hyperfleet/v1/clusters"
+	recoveryTestPanicMsg = "nil pointer dereference in status aggregation"
+)
+
+// captureRecoveryLogs installs a JSON logger over a buffer so tests can assert
+// on the records the middleware emits and keep panic stacks out of test output.
+func captureRecoveryLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(logger.NewLogger("test", logger.HandlerConfig{
+		Level: slog.LevelError, Format: hfl.FormatJSON, Output: &output,
+	}))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &output
+}
+
+// withRequestID returns a request carrying the same request ID the
+// RequestIDMiddleware installs in production.
+func withRequestID(t *testing.T, method, path string) *http.Request {
+	t.Helper()
+	ctx, err := logger.WithRequestID(t.Context())
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+	return httptest.NewRequest(method, path, nil).WithContext(ctx)
+}
+
+func decodeProblemDetails(t *testing.T, body []byte) openapi.ProblemDetails {
+	t.Helper()
+	var details openapi.ProblemDetails
+	ExpectWithOffset(1, json.Unmarshal(body, &details)).To(Succeed(), "response body must be Problem Details JSON: %s", body)
+	return details
+}
+
+// TestRecoveryMiddlewareAnswersPanicWithProblemDetails covers the client-facing
+// half of the ticket: a panicking request must get a well-formed 500
+// HYPERFLEET-INT-001 body carrying the trace ID, never a connection reset.
+func TestRecoveryMiddlewareAnswersPanicWithProblemDetails(t *testing.T) {
+	RegisterTestingT(t)
+	logs := captureRecoveryLogs(t)
+
+	handler := RecoveryMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(recoveryTestPanicMsg)
+	}))
+
+	request := withRequestID(t, http.MethodPost, recoveryTestPath)
+	requestID, ok := logger.GetRequestID(request.Context())
+	Expect(ok).To(BeTrue())
+
+	rr := httptest.NewRecorder()
+	Expect(func() { handler.ServeHTTP(rr, request) }).NotTo(Panic(), "the panic must be recovered, not rethrown")
+
+	Expect(rr.Code).To(Equal(http.StatusInternalServerError))
+	Expect(rr.Header().Get("Content-Type")).To(Equal("application/problem+json"))
+
+	details := decodeProblemDetails(t, rr.Body.Bytes())
+	Expect(details.Status).To(Equal(http.StatusInternalServerError))
+	Expect(details.Title).To(Equal("Internal Server Error"))
+	Expect(details.Code).NotTo(BeNil())
+	Expect(*details.Code).To(Equal(errors.CodeInternalGeneral))
+	Expect(details.Instance).NotTo(BeNil())
+	Expect(*details.Instance).To(Equal(recoveryTestPath), "instance must identify the failing request")
+	Expect(details.TraceId).NotTo(BeNil())
+	Expect(*details.TraceId).To(Equal(requestID), "trace ID must come from the request context")
+	Expect(details.Detail).NotTo(BeNil())
+	Expect(*details.Detail).NotTo(ContainSubstring(recoveryTestPanicMsg), "the panic must not leak to the client")
+
+	// The panic is reported through the structured logger, correlated with the
+	// request, and carries both stacks.
+	var record map[string]any
+	Expect(json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &record)).To(Succeed(), "log output: %s", logs.String())
+	Expect(record["level"]).To(Equal("error"), "ERROR-level record")
+	Expect(record["message"]).To(Equal("Recovered panic while serving request"))
+	Expect(record["panic"]).To(Equal(recoveryTestPanicMsg))
+	Expect(record["panic_stack"]).To(ContainSubstring("recovery_middleware_test.go"), "panic_stack must point at the panic site")
+	Expect(record).To(HaveKey("stack_trace"), "ERROR records carry the log-site stack trace")
+	Expect(record["request_id"]).To(Equal(requestID))
+	Expect(record["path"]).To(Equal(recoveryTestPath))
+	Expect(record["method"]).To(Equal(http.MethodPost))
+	Expect(record["status_code"]).To(BeNumerically("==", http.StatusInternalServerError))
+}
+
+// TestRecoveryMiddlewarePreservesNormalResponses guards the "no behavior change"
+// acceptance criterion: without a panic the middleware must be transparent.
+func TestRecoveryMiddlewarePreservesNormalResponses(t *testing.T) {
+	RegisterTestingT(t)
+	logs := captureRecoveryLogs(t)
+
+	handler := RecoveryMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"abc"}`))
+	}))
+
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, withRequestID(t, http.MethodPost, recoveryTestPath))
+
+	Expect(rr.Code).To(Equal(http.StatusCreated))
+	Expect(rr.Header().Get("Content-Type")).To(Equal("application/json"))
+	Expect(rr.Body.String()).To(Equal(`{"id":"abc"}`))
+	Expect(logs.Bytes()).To(BeEmpty(), "a normal request must not log a recovered panic")
+}
+
+// TestRecoveryMiddlewareAbortsWhenResponseCommitted covers the case the
+// middleware cannot repair: the status line is already on the wire, so the only
+// honest signal left is a failed transfer.
+func TestRecoveryMiddlewareAbortsWhenResponseCommitted(t *testing.T) {
+	RegisterTestingT(t)
+	captureRecoveryLogs(t)
+
+	handler := RecoveryMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"abc"}`))
+		panic(recoveryTestPanicMsg)
+	}))
+
+	rr := httptest.NewRecorder()
+	recovered := func() (recovered any) {
+		defer func() { recovered = recover() }()
+		handler.ServeHTTP(rr, withRequestID(t, http.MethodPost, recoveryTestPath))
+		return nil
+	}()
+
+	Expect(recovered).To(Equal(http.ErrAbortHandler), "a started response must abort the connection, not append a 500")
+	Expect(rr.Code).To(Equal(http.StatusOK))
+	Expect(rr.Body.String()).To(Equal(`{"id":"abc"}`), "no partially written 500 body may be appended")
+}
+
+// TestRecoveryMiddlewarePropagatesAbortSentinel keeps net/http's abort contract
+// intact: the sentinel is a deliberate signal, not a bug to recover from.
+func TestRecoveryMiddlewarePropagatesAbortSentinel(t *testing.T) {
+	RegisterTestingT(t)
+	logs := captureRecoveryLogs(t)
+
+	handler := RecoveryMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler)
+	}))
+
+	rr := httptest.NewRecorder()
+	recovered := func() (recovered any) {
+		defer func() { recovered = recover() }()
+		handler.ServeHTTP(rr, withRequestID(t, http.MethodGet, recoveryTestPath))
+		return nil
+	}()
+
+	Expect(recovered).To(Equal(http.ErrAbortHandler))
+	Expect(logs.Bytes()).To(BeEmpty(), "an aborted response is not a recovered panic")
+}
+
+// TestRecoveryMiddlewareRollsBackWritePathPanic covers the transactional half of
+// the ticket end to end: a write that already went through the request's
+// transaction is rolled back when a later step panics, and the client is told
+// the request failed so a retry is safe.
+func TestRecoveryMiddlewareRollsBackWritePathPanic(t *testing.T) {
+	RegisterTestingT(t)
+	captureRecoveryLogs(t)
+
+	factory := mocks.NewMockSessionFactory()
+	sqlMock := factory.Sqlmock()
+	t.Cleanup(func() {
+		sqlMock.ExpectClose()
+		Expect(factory.Close()).To(Succeed())
+	})
+
+	sqlMock.ExpectBegin()
+	sqlMock.ExpectExec("INSERT INTO clusters").WillReturnResult(sqlmock.NewResult(1, 1))
+	sqlMock.ExpectRollback()
+
+	runner := db.NewTxRunner(factory)
+
+	handler := RecoveryMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_ = runner.Do(r.Context(), func(txCtx context.Context) error {
+			// The write this request would otherwise lose: it runs inside the
+			// transaction the runner opened for the callback.
+			if err := factory.New(txCtx).
+				Exec("INSERT INTO clusters (id, name) VALUES (?, ?)", "0190f0f0-0000-7000-8000-000000000000", "prod").
+				Error; err != nil {
+				return err
+			}
+			panic(recoveryTestPanicMsg)
+		})
+	}))
+
+	rr := httptest.NewRecorder()
+	Expect(func() {
+		handler.ServeHTTP(rr, withRequestID(t, http.MethodPost, recoveryTestPath))
+	}).NotTo(Panic())
+
+	Expect(rr.Code).To(Equal(http.StatusInternalServerError))
+	details := decodeProblemDetails(t, rr.Body.Bytes())
+	Expect(details.Code).NotTo(BeNil())
+	Expect(*details.Code).To(Equal(errors.CodeInternalGeneral))
+
+	// BEGIN + INSERT + ROLLBACK with no COMMIT expectation: sqlmock fails on an
+	// unexpected COMMIT, so this asserts the transaction was never committed.
+	Expect(sqlMock.ExpectationsWereMet()).To(Succeed())
+}

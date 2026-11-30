@@ -34,6 +34,7 @@ The relevant components are:
 | `pkg/middleware/otel.go` | Creates/continues HTTP spans and adds trace/span IDs to log context |
 | `pkg/middleware/masking.go` | Redacts configured request headers |
 | `cmd/hyperfleet-api/server/logging/request_logging_middleware.go` | Emits request-start and request-completion records |
+| `cmd/hyperfleet-api/server/recovery_middleware.go` | Recovers handler panics and answers them with a logged 500 Problem Details response |
 | `pkg/telemetry/otel.go` | Configures the OpenTelemetry provider, exporter, sampler, and propagators |
 
 The main API middleware is applied in this order:
@@ -43,12 +44,20 @@ HTTP request
   -> RequestIDMiddleware
   -> OTelMiddleware (when tracing is enabled)
   -> RequestLoggingMiddleware
-  -> API/auth/validation/transaction middleware
+  -> MetricsMiddleware
+  -> CompressMiddleware
+  -> RecoveryMiddleware
+  -> auth/validation/timeout middleware
   -> Handler -> Service -> DAO
 ```
 
 This order makes the request and trace identifiers available to request logs and
 all downstream `slog.*Context` calls.
+
+`RecoveryMiddleware` is deliberately the innermost middleware: the 500 it writes
+for a recovered panic has to travel back through the metrics and compression
+wrappers, so panicking requests still get a completion record, a 500 metric, and
+a complete gzip body.
 
 ## Configuration
 
@@ -255,6 +264,29 @@ slog.ErrorContext(ctx,
 
 Recovered startup panics separately include the recovered `panic_stack` captured
 by `runtime/debug`, in either format.
+
+### Recovered request panics
+
+When a handler or middleware panics, `RecoveryMiddleware` emits one `ERROR`
+record and answers the client with `500` `HYPERFLEET-INT-001` in the usual
+Problem Details format:
+
+- `panic` holds the recovered value and `panic_stack` the stack captured by
+  `runtime/debug`, which starts at the panic site rather than at the log call.
+  The automatic `stack_trace` is still present on JSON records.
+- The record carries the regular HTTP fields plus `request_id` and, when tracing
+  is enabled, `trace_id` and `span_id`, so the panic can be correlated with the
+  request that caused it.
+- The response body reuses the request's ID as `trace_id` and sets the
+  `X-Request-ID` response header, so the caller can quote it.
+- The panic value is never included in the response body.
+
+If the response had already started (headers written), the status cannot be
+changed anymore: the connection is aborted instead of appending a 500 body to a
+partial response. If `http.ErrAbortHandler` is raised, it propagates untouched.
+
+Database transactions do not depend on this middleware: mutation services own
+their transaction boundary and roll back while the panic unwinds.
 
 ## HTTP request logging
 

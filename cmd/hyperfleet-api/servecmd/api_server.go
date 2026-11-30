@@ -34,9 +34,14 @@ func BuildAPIServer(
 	masker := middleware.NewMaskingMiddleware(cfg.Logging)
 	mainMiddleware = append(mainMiddleware, requestlogging.RequestLoggingMiddleware(masker))
 
+	// Middlewares are applied in slice order, outermost first, so
+	// RecoveryMiddleware deliberately comes last: the 500 it writes for a
+	// recovered panic has to travel back through the compression and metrics
+	// wrappers (see its doc comment for the full ordering rationale).
 	apiMiddleware := []server.Middleware{
 		server.MetricsMiddleware,
 		server.CompressMiddleware,
+		server.RecoveryMiddleware,
 	}
 
 	protectedAPIMiddleware := []server.Middleware{
