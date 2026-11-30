@@ -94,7 +94,7 @@ func TestRecoveryMiddlewareAnswersPanicWithProblemDetails(t *testing.T) {
 	var record map[string]any
 	Expect(json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &record)).To(Succeed(), "log output: %s", logs.String())
 	Expect(record["level"]).To(Equal("error"), "ERROR-level record")
-	Expect(record["message"]).To(Equal("Recovered panic while serving request"))
+	Expect(record["message"]).To(Equal("recovered panic while serving request"))
 	Expect(record["panic"]).To(Equal(recoveryTestPanicMsg))
 	Expect(record["panic_stack"]).
 		To(ContainSubstring("recovery_middleware_test.go"), "panic_stack must point at the panic site")
@@ -131,7 +131,7 @@ func TestRecoveryMiddlewarePreservesNormalResponses(t *testing.T) {
 // honest signal left is a failed transfer.
 func TestRecoveryMiddlewareAbortsWhenResponseCommitted(t *testing.T) {
 	RegisterTestingT(t)
-	captureRecoveryLogs(t)
+	logs := captureRecoveryLogs(t)
 
 	handler := RecoveryMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -149,6 +149,39 @@ func TestRecoveryMiddlewareAbortsWhenResponseCommitted(t *testing.T) {
 	Expect(recovered).To(Equal(http.ErrAbortHandler), "a started response must abort the connection, not append a 500")
 	Expect(rr.Code).To(Equal(http.StatusOK))
 	Expect(rr.Body.String()).To(Equal(`{"id":"abc"}`), "no partially written 500 body may be appended")
+
+	// The record has to describe what the client got, not a 500 that never went
+	// out; nothing else logs or counts this request once the connection aborts.
+	var record map[string]any
+	Expect(json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &record)).To(Succeed(), "log output: %s", logs.String())
+	Expect(record["status_code"]).To(BeNumerically("==", http.StatusOK))
+	Expect(record["response_aborted"]).To(BeTrue())
+}
+
+// TestRecoveryMiddlewareAbortsAfterSwitchingProtocols covers 101, which net/http
+// treats as a final status: an upgraded connection cannot carry a 500 afterwards.
+func TestRecoveryMiddlewareAbortsAfterSwitchingProtocols(t *testing.T) {
+	RegisterTestingT(t)
+	logs := captureRecoveryLogs(t)
+
+	handler := RecoveryMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusSwitchingProtocols)
+		panic(recoveryTestPanicMsg)
+	}))
+
+	rr := httptest.NewRecorder()
+	recovered := func() (recovered any) {
+		defer func() { recovered = recover() }()
+		handler.ServeHTTP(rr, withRequestID(t, http.MethodGet, recoveryTestPath))
+		return nil
+	}()
+
+	Expect(recovered).To(Equal(http.ErrAbortHandler), "101 ends the response, so a panic cannot be answered")
+	Expect(rr.Body.String()).To(BeEmpty(), "no Problem Details body may follow an upgrade")
+
+	var record map[string]any
+	Expect(json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &record)).To(Succeed(), "log output: %s", logs.String())
+	Expect(record["status_code"]).To(BeNumerically("==", http.StatusSwitchingProtocols))
 }
 
 // TestRecoveryMiddlewarePropagatesAbortSentinel keeps net/http's abort contract

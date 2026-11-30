@@ -54,10 +54,12 @@ HTTP request
 This order makes the request and trace identifiers available to request logs and
 all downstream `slog.*Context` calls.
 
-`RecoveryMiddleware` is deliberately the innermost middleware: the 500 it writes
-for a recovered panic has to travel back through the metrics and compression
-wrappers, so panicking requests still get a completion record, a 500 metric, and
-a complete gzip body.
+`RecoveryMiddleware` is deliberately the innermost entry of that chain's API
+segment (metrics, compression, recovery): the 500 it writes for a recovered panic
+has to travel back through the metrics and compression wrappers, so panicking
+requests still get a completion record, a 500 metric, and a complete gzip body.
+Auth, validation, and timeout middleware are registered on a group derived from
+the same chain, so they run inside recovery and their panics are recovered too.
 
 ## Configuration
 
@@ -267,13 +269,23 @@ by `runtime/debug`, in either format.
 
 ### Recovered request panics
 
-When a handler or middleware panics, `RecoveryMiddleware` emits one `ERROR`
-record and answers the client with `500` `HYPERFLEET-INT-001` in the usual
-Problem Details format:
+`RecoveryMiddleware` covers handlers and middleware under `/api/hyperfleet/v1`.
+Panics elsewhere fall through to `net/http`'s connection-level recovery: the
+outer `mainMiddleware` chain (request ID, OpenTelemetry, request logging and
+masking), the `GET /api/hyperfleet` metadata route, and unmatched routes served
+by the not-found handler.
 
-- `panic` holds the recovered value and `panic_stack` the stack captured by
-  `runtime/debug`, which starts at the panic site rather than at the log call.
-  The automatic `stack_trace` is still present on JSON records.
+When one of the covered handlers or middleware panics, `RecoveryMiddleware`
+emits one `ERROR` record and answers the client with `500`
+`HYPERFLEET-INT-001` in the usual Problem Details format:
+
+- `panic` holds the recovered value and `panic_stack` the full stack captured by
+  `runtime/debug`. Text-format records do not get the automatic `stack_trace`,
+  and the standard one is capped in depth, which is why panics keep their own
+  full stack (a documented exception to the logging spec, like startup panics).
+- `status_code` reports the status that went out: `500` for a recovered
+  response, or the handler's own status when the panic aborted a response that
+  had already started. `response_aborted` marks the latter.
 - The record carries the regular HTTP fields plus `request_id` and, when tracing
   is enabled, `trace_id` and `span_id`, so the panic can be correlated with the
   request that caused it.
@@ -281,9 +293,12 @@ Problem Details format:
   `X-Request-ID` response header, so the caller can quote it.
 - The panic value is never included in the response body.
 
-If the response had already started (headers written), the status cannot be
-changed anymore: the connection is aborted instead of appending a 500 body to a
-partial response. If `http.ErrAbortHandler` is raised, it propagates untouched.
+If the response had already started (final status written, or 101 Switching
+Protocols), the status cannot be changed anymore: the connection is aborted
+instead of appending a 500 body to a partial response. The request log and the
+metrics middleware record after `ServeHTTP` returns, so an aborted request gets
+no completion record and no metric - the record above is the only trace of it.
+If `http.ErrAbortHandler` is raised, it propagates untouched.
 
 Database transactions do not depend on this middleware: mutation services own
 their transaction boundary and roll back while the panic unwinds.

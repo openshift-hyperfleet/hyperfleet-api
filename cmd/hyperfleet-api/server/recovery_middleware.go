@@ -49,14 +49,24 @@ func RecoveryMiddleware(next http.Handler) http.Handler {
 				panic(recovered)
 			}
 
+			// On an aborted response the client got the handler's status, not a
+			// 500, so report what actually went out; the request log and metrics
+			// never run in that case, since both record after ServeHTTP returns.
+			status := http.StatusInternalServerError
+			if tracked.committed {
+				status = tracked.status
+			}
+
 			slog.ErrorContext(r.Context(),
-				"Recovered panic while serving request",
+				"recovered panic while serving request",
 				logger.HTTPMethod(r.Method),
 				logger.HTTPPath(r.URL.Path),
-				logger.HTTPStatusCode(http.StatusInternalServerError),
+				logger.HTTPStatusCode(status),
+				"response_aborted", tracked.committed,
 				"panic", recovered,
-				// Distinct from the automatic stack_trace: that one starts at the
-				// log call, this one starts where the panic was raised.
+				// Text-format records get no automatic stack_trace, so panics keep
+				// the full stack here (documented exception to the logging spec,
+				// same as startup panics in servecmd).
 				"panic_stack", string(debug.Stack()),
 			)
 
@@ -83,27 +93,36 @@ func RecoveryMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// recoveryResponseWriter records whether the response has started, which decides
-// whether a recovered panic can still be answered with a 500.
+// recoveryResponseWriter records the status that went out and whether the final
+// response has started, which decides whether a recovered panic can still be
+// answered with a 500.
 type recoveryResponseWriter struct {
 	http.ResponseWriter
 	committed bool
+	status    int
 }
 
-// WriteHeader records whether the response has started and delegates.
+// WriteHeader records the final status and delegates.
 //
-// Informational (1xx) responses do not start the final response - net/http
-// still accepts a final status after them - so they leave the response
-// recoverable.
+// Informational (1xx) responses leave the response recoverable, because net/http
+// still accepts a final status after them - except 101 Switching Protocols, which
+// net/http treats as final and which ends the response.
 func (w *recoveryResponseWriter) WriteHeader(code int) {
-	if code >= http.StatusOK {
+	if code >= http.StatusOK || code == http.StatusSwitchingProtocols {
+		if !w.committed {
+			w.status = code
+		}
 		w.committed = true
 	}
 	w.ResponseWriter.WriteHeader(code)
 }
 
-// Write records that the response has started and delegates.
+// Write marks the response as started, defaulting the status to 200 when no
+// WriteHeader preceded it, and delegates.
 func (w *recoveryResponseWriter) Write(b []byte) (int, error) {
-	w.committed = true
+	if !w.committed {
+		w.status = http.StatusOK
+		w.committed = true
+	}
 	return w.ResponseWriter.Write(b)
 }

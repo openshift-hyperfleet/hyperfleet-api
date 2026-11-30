@@ -166,5 +166,8 @@ func TestBuildAPIServer_RecoversHandlerPanic(t *testing.T) {
 	Expect(resp.Header.Get("X-Request-ID")).To(Equal(*details.TraceId),
 		"the trace ID in the body must match the request ID header")
 
-	Expect(logs.String()).To(ContainSubstring("Recovered panic while serving request"))
+	var record map[string]any
+	Expect(json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &record)).To(Succeed(), "log output: %s", logs.String())
+	Expect(record["message"]).To(Equal("recovered panic while serving request"))
+	Expect(record["request_id"]).To(Equal(*details.TraceId))
 }
