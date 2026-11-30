@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -169,6 +170,61 @@ func TestRecoveryMiddlewarePropagatesAbortSentinel(t *testing.T) {
 
 	Expect(recovered).To(Equal(http.ErrAbortHandler))
 	Expect(logs.Bytes()).To(BeEmpty(), "an aborted response is not a recovered panic")
+}
+
+// TestRecoveryMiddlewareClearsHandlerContentLength covers a handler that sets
+// Content-Length and panics before writing its body: net/http rejects a longer
+// body once Content-Length is on the response, so the header has to be cleared
+// or the client loses the 500 body. Needs a real server - the recorder does not
+// enforce Content-Length.
+func TestRecoveryMiddlewareClearsHandlerContentLength(t *testing.T) {
+	RegisterTestingT(t)
+	captureRecoveryLogs(t)
+
+	srv := httptest.NewServer(RecoveryMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "5")
+		panic(recoveryTestPanicMsg)
+	})))
+	t.Cleanup(srv.Close)
+
+	resp, err := srv.Client().Get(srv.URL)
+	Expect(err).NotTo(HaveOccurred())
+	defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+
+	body, err := io.ReadAll(resp.Body)
+	Expect(err).NotTo(HaveOccurred(), "the 500 body must be readable in full")
+
+	Expect(resp.StatusCode).To(Equal(http.StatusInternalServerError))
+	details := decodeProblemDetails(t, body)
+	Expect(details.Code).NotTo(BeNil())
+	Expect(*details.Code).To(Equal(errors.CodeInternalGeneral))
+}
+
+// TestRecoveryMiddlewareAnswersAfterInformationalResponse keeps 1xx responses
+// recoverable: net/http still accepts a final status after them, so a panic at
+// that point must be answered, not aborted. Needs a real server - the recorder
+// ignores the second WriteHeader.
+func TestRecoveryMiddlewareAnswersAfterInformationalResponse(t *testing.T) {
+	RegisterTestingT(t)
+	captureRecoveryLogs(t)
+
+	srv := httptest.NewServer(RecoveryMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusEarlyHints)
+		panic(recoveryTestPanicMsg)
+	})))
+	t.Cleanup(srv.Close)
+
+	resp, err := srv.Client().Get(srv.URL)
+	Expect(err).NotTo(HaveOccurred(), "a 1xx response leaves the request answerable")
+	defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+
+	body, err := io.ReadAll(resp.Body)
+	Expect(err).NotTo(HaveOccurred())
+
+	Expect(resp.StatusCode).To(Equal(http.StatusInternalServerError))
+	details := decodeProblemDetails(t, body)
+	Expect(details.Code).NotTo(BeNil())
+	Expect(*details.Code).To(Equal(errors.CodeInternalGeneral))
 }
 
 // TestRecoveryMiddlewareRollsBackWritePathPanic covers the transactional half of

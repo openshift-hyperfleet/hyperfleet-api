@@ -60,7 +60,9 @@ func TestBuildAPIServer_TenantMiddlewareWiredWhenEnabled(t *testing.T) {
 		apiServer.Serve(listener)
 	}()
 	t.Cleanup(func() {
-		shutdownCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+		// t.Context() is already canceled when cleanup runs, so the timeout
+		// needs the values without the cancellation to be a real budget.
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Second)
 		defer cancel()
 		Expect(apiServer.Shutdown(shutdownCtx)).To(Succeed())
 		<-served
@@ -123,7 +125,9 @@ func TestBuildAPIServer_RecoversHandlerPanic(t *testing.T) {
 		_ = apiServer.Serve(listener)
 	}()
 	t.Cleanup(func() {
-		shutdownCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+		// t.Context() is already canceled when cleanup runs, so the timeout
+		// needs the values without the cancellation to be a real budget.
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Second)
 		defer cancel()
 		Expect(apiServer.Shutdown(shutdownCtx)).To(Succeed())
 		<-served

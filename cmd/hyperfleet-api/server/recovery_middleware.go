@@ -69,6 +69,11 @@ func RecoveryMiddleware(next http.Handler) http.Handler {
 				panic(http.ErrAbortHandler)
 			}
 
+			// A handler that set Content-Length and panicked before writing its
+			// body would leave net/http rejecting the longer Problem Details
+			// body with ErrContentLength, costing the client its 500 entirely.
+			tracked.Header().Del("Content-Length")
+
 			// Empty reason keeps the canonical "Unspecified error" detail, so
 			// nothing about the panic leaks to the caller.
 			response.WriteServiceErrorResponse(r.Context(), tracked, r, errors.GeneralError(""))
@@ -85,9 +90,15 @@ type recoveryResponseWriter struct {
 	committed bool
 }
 
-// WriteHeader records that the response has started and delegates.
+// WriteHeader records whether the response has started and delegates.
+//
+// Informational (1xx) responses do not start the final response - net/http
+// still accepts a final status after them - so they leave the response
+// recoverable.
 func (w *recoveryResponseWriter) WriteHeader(code int) {
-	w.committed = true
+	if code >= http.StatusOK {
+		w.committed = true
+	}
 	w.ResponseWriter.WriteHeader(code)
 }
 
