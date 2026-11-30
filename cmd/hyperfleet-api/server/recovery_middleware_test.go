@@ -50,7 +50,8 @@ func withRequestID(t *testing.T, method, path string) *http.Request {
 func decodeProblemDetails(t *testing.T, body []byte) openapi.ProblemDetails {
 	t.Helper()
 	var details openapi.ProblemDetails
-	ExpectWithOffset(1, json.Unmarshal(body, &details)).To(Succeed(), "response body must be Problem Details JSON: %s", body)
+	ExpectWithOffset(1, json.Unmarshal(body, &details)).
+		To(Succeed(), "response body must be Problem Details JSON: %s", body)
 	return details
 }
 
@@ -94,7 +95,8 @@ func TestRecoveryMiddlewareAnswersPanicWithProblemDetails(t *testing.T) {
 	Expect(record["level"]).To(Equal("error"), "ERROR-level record")
 	Expect(record["message"]).To(Equal("Recovered panic while serving request"))
 	Expect(record["panic"]).To(Equal(recoveryTestPanicMsg))
-	Expect(record["panic_stack"]).To(ContainSubstring("recovery_middleware_test.go"), "panic_stack must point at the panic site")
+	Expect(record["panic_stack"]).
+		To(ContainSubstring("recovery_middleware_test.go"), "panic_stack must point at the panic site")
 	Expect(record).To(HaveKey("stack_trace"), "ERROR records carry the log-site stack trace")
 	Expect(record["request_id"]).To(Equal(requestID))
 	Expect(record["path"]).To(Equal(recoveryTestPath))
