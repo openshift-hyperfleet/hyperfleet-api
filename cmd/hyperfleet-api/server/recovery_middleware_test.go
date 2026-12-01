@@ -48,6 +48,20 @@ func withRequestID(t *testing.T, method, path string) *http.Request {
 	return httptest.NewRequest(method, path, nil).WithContext(ctx)
 }
 
+// serveCapturingPanic serves the request and returns the recorder along with the
+// value that escaped the handler chain, if any, so behavior that must abort the
+// connection can be asserted without repeating the recover dance.
+func serveCapturingPanic(t *testing.T, handler http.Handler, method string) (*httptest.ResponseRecorder, any) {
+	t.Helper()
+	rr := httptest.NewRecorder()
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		handler.ServeHTTP(rr, withRequestID(t, method, recoveryTestPath))
+	}()
+	return rr, recovered
+}
+
 func decodeProblemDetails(t *testing.T, body []byte) openapi.ProblemDetails {
 	t.Helper()
 	var details openapi.ProblemDetails
@@ -139,12 +153,7 @@ func TestRecoveryMiddlewareAbortsWhenResponseCommitted(t *testing.T) {
 		panic(recoveryTestPanicMsg)
 	}))
 
-	rr := httptest.NewRecorder()
-	recovered := func() (recovered any) {
-		defer func() { recovered = recover() }()
-		handler.ServeHTTP(rr, withRequestID(t, http.MethodPost, recoveryTestPath))
-		return nil
-	}()
+	rr, recovered := serveCapturingPanic(t, handler, http.MethodPost)
 
 	Expect(recovered).To(Equal(http.ErrAbortHandler), "a started response must abort the connection, not append a 500")
 	Expect(rr.Code).To(Equal(http.StatusOK))
@@ -169,12 +178,7 @@ func TestRecoveryMiddlewareAbortsAfterSwitchingProtocols(t *testing.T) {
 		panic(recoveryTestPanicMsg)
 	}))
 
-	rr := httptest.NewRecorder()
-	recovered := func() (recovered any) {
-		defer func() { recovered = recover() }()
-		handler.ServeHTTP(rr, withRequestID(t, http.MethodGet, recoveryTestPath))
-		return nil
-	}()
+	rr, recovered := serveCapturingPanic(t, handler, http.MethodGet)
 
 	Expect(recovered).To(Equal(http.ErrAbortHandler), "101 ends the response, so a panic cannot be answered")
 	Expect(rr.Body.String()).To(BeEmpty(), "no Problem Details body may follow an upgrade")
@@ -194,14 +198,10 @@ func TestRecoveryMiddlewarePropagatesAbortSentinel(t *testing.T) {
 		panic(http.ErrAbortHandler)
 	}))
 
-	rr := httptest.NewRecorder()
-	recovered := func() (recovered any) {
-		defer func() { recovered = recover() }()
-		handler.ServeHTTP(rr, withRequestID(t, http.MethodGet, recoveryTestPath))
-		return nil
-	}()
+	rr, recovered := serveCapturingPanic(t, handler, http.MethodGet)
 
 	Expect(recovered).To(Equal(http.ErrAbortHandler))
+	Expect(rr.Body.String()).To(BeEmpty(), "a deliberate abort must not write a body")
 	Expect(logs.Bytes()).To(BeEmpty(), "an aborted response is not a recovered panic")
 }
 
