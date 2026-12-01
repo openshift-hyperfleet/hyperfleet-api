@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A panic in a handler now returns a `500` `HYPERFLEET-INT-001` Problem Details response with a trace ID instead of resetting the connection; the panic is logged with its stack and the request ID, and a response that had already started is aborted rather than extended with an error body ([#437](https://github.com/openshift-hyperfleet/hyperfleet-api/pull/437))
 - JWT issuers configured with both `jwk_cert_file` and `jwk_cert_url` but no `jwk_cert_ca_file` now fetch and refresh the JWKS URL; previously the URL was silently ignored and only the file keys were used ([#422](https://github.com/openshift-hyperfleet/hyperfleet-api/pull/422))
 - Restricted `order` query parameter to only allow specific whitelisted fields ([#244](https://github.com/openshift-hyperfleet/hyperfleet-api/pull/244))
 - Validated adapter status conditions in handler layer ([#88](https://github.com/openshift-hyperfleet/hyperfleet-api/pull/88))

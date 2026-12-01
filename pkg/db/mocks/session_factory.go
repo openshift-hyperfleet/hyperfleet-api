@@ -52,6 +52,12 @@ func (m *MockSessionFactory) Init(config *config.DatabaseConfig) {
 	// Mock implementation - does nothing
 }
 
+// Sqlmock exposes the underlying sqlmock so tests can declare the SQL they
+// expect the code under test to issue (BEGIN, statements, COMMIT, ROLLBACK).
+func (m *MockSessionFactory) Sqlmock() sqlmock.Sqlmock {
+	return m.mock
+}
+
 func (m *MockSessionFactory) DirectDB() *sql.DB {
 	return m.sqlDB
 }

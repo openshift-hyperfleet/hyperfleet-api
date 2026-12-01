@@ -34,6 +34,7 @@ The relevant components are:
 | `pkg/middleware/otel.go` | Creates/continues HTTP spans and adds trace/span IDs to log context |
 | `pkg/middleware/masking.go` | Redacts configured request headers |
 | `cmd/hyperfleet-api/server/logging/request_logging_middleware.go` | Emits request-start and request-completion records |
+| `cmd/hyperfleet-api/server/recovery_middleware.go` | Recovers handler panics and answers them with a logged 500 Problem Details response |
 | `pkg/telemetry/otel.go` | Configures the OpenTelemetry provider, exporter, sampler, and propagators |
 
 The main API middleware is applied in this order:
@@ -43,12 +44,22 @@ HTTP request
   -> RequestIDMiddleware
   -> OTelMiddleware (when tracing is enabled)
   -> RequestLoggingMiddleware
-  -> API/auth/validation/transaction middleware
+  -> MetricsMiddleware
+  -> CompressMiddleware
+  -> RecoveryMiddleware
+  -> auth/validation/timeout middleware
   -> Handler -> Service -> DAO
 ```
 
 This order makes the request and trace identifiers available to request logs and
 all downstream `slog.*Context` calls.
+
+`RecoveryMiddleware` is deliberately the innermost entry of that chain's API
+segment (metrics, compression, recovery): the 500 it writes for a recovered panic
+has to travel back through the metrics and compression wrappers, so panicking
+requests still get a completion record, a 500 metric, and a complete gzip body.
+Auth, validation, and timeout middleware are registered on a group derived from
+the same chain, so they run inside recovery and their panics are recovered too.
 
 ## Configuration
 
@@ -255,6 +266,42 @@ slog.ErrorContext(ctx,
 
 Recovered startup panics separately include the recovered `panic_stack` captured
 by `runtime/debug`, in either format.
+
+### Recovered request panics
+
+`RecoveryMiddleware` covers handlers and middleware under `/api/hyperfleet/v1`.
+Panics elsewhere fall through to `net/http`'s connection-level recovery: the
+outer `mainMiddleware` chain (request ID, OpenTelemetry, request logging and
+masking), the `GET /api/hyperfleet` metadata route, and unmatched routes served
+by the not-found handler.
+
+When one of the covered handlers or middleware panics, `RecoveryMiddleware`
+emits one `ERROR` record and answers the client with `500`
+`HYPERFLEET-INT-001` in the usual Problem Details format:
+
+- `panic` holds the recovered value and `panic_stack` the full stack captured by
+  `runtime/debug`. Text-format records do not get the automatic `stack_trace`,
+  and the standard one is capped in depth, which is why panics keep their own
+  full stack (a documented exception to the logging spec, like startup panics).
+- `status_code` reports the status that went out: `500` for a recovered
+  response, or the handler's own status when the panic aborted a response that
+  had already started. `response_aborted` marks the latter.
+- The record carries the regular HTTP fields plus `request_id` and, when tracing
+  is enabled, `trace_id` and `span_id`, so the panic can be correlated with the
+  request that caused it.
+- The response body reuses the request's ID as `trace_id` and sets the
+  `X-Request-ID` response header, so the caller can quote it.
+- The panic value is never included in the response body.
+
+If the response had already started (final status written, or 101 Switching
+Protocols), the status cannot be changed anymore: the connection is aborted
+instead of appending a 500 body to a partial response. The request log and the
+metrics middleware record after `ServeHTTP` returns, so an aborted request gets
+no completion record and no metric - the record above is the only trace of it.
+If `http.ErrAbortHandler` is raised, it propagates untouched.
+
+Database transactions do not depend on this middleware: mutation services own
+their transaction boundary and roll back while the panic unwinds.
 
 ## HTTP request logging
 
