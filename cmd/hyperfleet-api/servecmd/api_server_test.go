@@ -13,7 +13,9 @@ import (
 
 	. "github.com/onsi/gomega"
 	hfl "github.com/openshift-hyperfleet/hyperfleet-logger"
+	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/openshift-hyperfleet/hyperfleet-api/cmd/hyperfleet-api/server"
 	"github.com/openshift-hyperfleet/hyperfleet-api/pkg/api/openapi"
 	"github.com/openshift-hyperfleet/hyperfleet-api/pkg/config"
 	"github.com/openshift-hyperfleet/hyperfleet-api/pkg/errors"
@@ -104,7 +106,7 @@ func TestBuildAPIServer_RecoversHandlerPanic(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(logger.NewLogger("test", logger.HandlerConfig{
-		Level: slog.LevelError, Format: hfl.FormatJSON, Output: &logs,
+		Level: slog.LevelInfo, Format: hfl.FormatJSON, Output: &logs,
 	}))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
@@ -115,6 +117,10 @@ func TestBuildAPIServer_RecoversHandlerPanic(t *testing.T) {
 
 	apiServer, err := BuildAPIServer(cfg, nil, nil, nil, nil)
 	Expect(err).NotTo(HaveOccurred())
+
+	// Start from an empty request counter so the assertion below can only match
+	// the request this test makes.
+	server.ResetMetricCollectors()
 
 	listener, err := apiServer.Listen()
 	Expect(err).NotTo(HaveOccurred())
@@ -146,7 +152,13 @@ func TestBuildAPIServer_RecoversHandlerPanic(t *testing.T) {
 		resp, getErr = http.DefaultClient.Do(req)
 		return getErr
 	}, "2s", "25ms").Should(Succeed(), "a recovered panic must not reset the connection")
-	defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
+	defer func() {
+		// resp stays nil when Eventually gives up, and closing it would panic
+		// while the test unwinds, hiding the real failure.
+		if resp != nil {
+			Expect(resp.Body.Close()).To(Succeed())
+		}
+	}()
 
 	Expect(resp.StatusCode).To(Equal(http.StatusInternalServerError))
 	Expect(resp.Header.Get("Content-Type")).To(Equal("application/problem+json"))
@@ -166,8 +178,78 @@ func TestBuildAPIServer_RecoversHandlerPanic(t *testing.T) {
 	Expect(resp.Header.Get("X-Request-ID")).To(Equal(*details.TraceId),
 		"the trace ID in the body must match the request ID header")
 
-	var record map[string]any
-	Expect(json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &record)).To(Succeed(), "log output: %s", logs.String())
-	Expect(record["message"]).To(Equal("recovered panic while serving request"))
-	Expect(record["request_id"]).To(Equal(*details.TraceId))
+	records := decodeLogRecords(t, &logs)
+	panicRecord := findLogRecord(records, "recovered panic while serving request")
+	Expect(panicRecord).NotTo(BeNil(), "log output: %s", logs.String())
+	Expect(panicRecord["request_id"]).To(Equal(*details.TraceId))
+
+	// Guard the middleware order: recovery has to stay inside the request logger
+	// and the metrics wrapper, or a panicking request would lose both its
+	// completion record and its 500 count without any test noticing.
+	completed := findLogRecord(records, "HTTP request completed")
+	Expect(completed).NotTo(BeNil(), "log output: %s", logs.String())
+	Expect(completed["status_code"]).To(BeNumerically("==", http.StatusInternalServerError))
+	Expect(completed["request_id"]).To(Equal(*details.TraceId))
+
+	Expect(requestCountFor(t, map[string]string{
+		"code":   "500",
+		"method": http.MethodGet,
+		"path":   "/api/hyperfleet/v1/channels",
+	})).To(Equal(1.0), "a recovered panic must still be counted as a 500")
+}
+
+// decodeLogRecords parses buffered JSON log output into one map per record.
+func decodeLogRecords(t *testing.T, logs *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var records []map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(logs.Bytes()))
+	for decoder.More() {
+		var record map[string]any
+		ExpectWithOffset(1, decoder.Decode(&record)).To(Succeed(), "log output: %s", logs.String())
+		records = append(records, record)
+	}
+	return records
+}
+
+// findLogRecord returns the first record carrying the given message.
+func findLogRecord(records []map[string]any, message string) map[string]any {
+	for _, record := range records {
+		if record["message"] == message {
+			return record
+		}
+	}
+	return nil
+}
+
+// requestCountFor returns the requests_total value of the series that matches
+// every label in want, or -1 when no series matches.
+func requestCountFor(t *testing.T, want map[string]string) float64 {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+	for _, family := range families {
+		if family.GetName() != "hyperfleet_api_requests_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			labels := make(map[string]string, len(metric.GetLabel()))
+			for _, pair := range metric.GetLabel() {
+				labels[pair.GetName()] = pair.GetValue()
+			}
+			if matchesLabels(labels, want) {
+				return metric.GetCounter().GetValue()
+			}
+		}
+	}
+	return -1
+}
+
+// matchesLabels reports whether labels carries every entry of want.
+func matchesLabels(labels map[string]string, want map[string]string) bool {
+	for name, value := range want {
+		if labels[name] != value {
+			return false
+		}
+	}
+	return true
 }
