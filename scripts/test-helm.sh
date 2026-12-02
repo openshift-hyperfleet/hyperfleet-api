@@ -172,6 +172,36 @@ render \
   --set database.external.secretName=my-db-secret | kubeconform_validate
 pass "External database config template"
 
+run_test "database name is the canonical identifier hyperfleet"
+OUTPUT=$(render)
+CONFIG_YAML=$(echo "$OUTPUT" | extract_config_yaml)
+DB_NAME=$(echo "$CONFIG_YAML" | $YQ eval '.database.name' -)
+[ "$DB_NAME" = "hyperfleet" ] || fail "expected config.database.name to render as hyperfleet, got: $DB_NAME"
+assert_contains "$OUTPUT" 'db.name: hyperfleet' \
+  "expected the built-in PostgreSQL Secret to expose db.name: hyperfleet"
+POSTGRES_DB_VALUE=$(echo "$OUTPUT" | grep -A1 'name: POSTGRES_DB' | grep 'value:' | awk '{print $2}')
+[ "$POSTGRES_DB_VALUE" = "hyperfleet" ] || fail "expected the built-in PostgreSQL container to set POSTGRES_DB=hyperfleet, got: ${POSTGRES_DB_VALUE:-<missing>}"
+assert_not_contains "$OUTPUT" 'db.name: hyperfleet-api' \
+  "unexpected legacy hyperfleet-api database name in the PostgreSQL Secret"
+assert_not_contains "$OUTPUT" 'value: hyperfleet-api' \
+  "unexpected legacy hyperfleet-api database name in the PostgreSQL container"
+echo "$OUTPUT" | kubeconform_validate
+pass "Canonical hyperfleet database name"
+
+run_test "external database Secret schema uses the canonical db.name key"
+OUTPUT=$(render \
+  --set database.postgresql.enabled=false \
+  --set database.external.enabled=true \
+  --set database.external.secretName=my-db-secret)
+assert_contains "$OUTPUT" 'name: my-db-secret' \
+  "expected the external database Secret to be referenced by name"
+assert_contains "$OUTPUT" 'key: db.name' \
+  "expected the database name to come from the db.name Secret key"
+assert_not_contains "$OUTPUT" 'db.name: hyperfleet-api' \
+  "unexpected legacy hyperfleet-api database name in the external database path"
+echo "$OUTPUT" | kubeconform_validate
+pass "External database Secret schema"
+
 run_test "template with autoscaling"
 render \
   --set autoscaling.enabled=true \
