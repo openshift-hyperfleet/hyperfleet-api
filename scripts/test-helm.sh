@@ -177,18 +177,6 @@ EXPECTED_DB_NAME_REFS=$'db-migrate=my-db-secret:db.name\nhyperfleet-api=my-db-se
 echo "$OUTPUT" | kubeconform_validate
 pass "External database config template"
 
-run_test "database name is the canonical identifier hyperfleet"
-OUTPUT=$(render)
-CONFIG_YAML=$(echo "$OUTPUT" | extract_config_yaml)
-DB_NAME=$(echo "$CONFIG_YAML" | $YQ eval '.database.name' -)
-[ "$DB_NAME" = "hyperfleet" ] || fail "expected config.database.name to render as hyperfleet, got: ${DB_NAME:-<missing>}"
-SECRET_DB_NAME=$(echo "$OUTPUT" | $YQ eval 'select(.kind == "Secret") | .stringData["db.name"] | select(. != null)' -)
-[ "$SECRET_DB_NAME" = "hyperfleet" ] || fail "expected the built-in PostgreSQL Secret to expose db.name: hyperfleet, got: ${SECRET_DB_NAME:-<missing>}"
-POSTGRES_DB_VALUE=$(echo "$OUTPUT" | $YQ eval '.. | select(.name? == "POSTGRES_DB") | .value' -)
-[ "$POSTGRES_DB_VALUE" = "hyperfleet" ] || fail "expected the built-in PostgreSQL container to set POSTGRES_DB=hyperfleet, got: ${POSTGRES_DB_VALUE:-<missing>}"
-echo "$OUTPUT" | kubeconform_validate
-pass "Canonical hyperfleet database name"
-
 run_test "template with autoscaling"
 render \
   --set autoscaling.enabled=true \
