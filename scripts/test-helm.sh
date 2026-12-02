@@ -166,10 +166,15 @@ echo "$OUTPUT" | kubeconform_validate
 pass "extraEnv with unrelated variable config template"
 
 run_test "template with external database"
-render \
+OUTPUT=$(render \
   --set database.postgresql.enabled=false \
   --set database.external.enabled=true \
-  --set database.external.secretName=my-db-secret | kubeconform_validate
+  --set database.external.secretName=my-db-secret)
+# shellcheck disable=SC2016 # $c is a yq variable, not a shell expansion
+DB_NAME_REFS=$(echo "$OUTPUT" | $YQ eval 'select(.kind == "Deployment") | .spec.template.spec | ((.initContainers // []) + (.containers // [])) | .[] | .name as $c | .env[]? | select(.name == "HYPERFLEET_DATABASE_NAME") | $c + "=" + .valueFrom.secretKeyRef.name + ":" + .valueFrom.secretKeyRef.key' - | sort)
+EXPECTED_DB_NAME_REFS=$'db-migrate=my-db-secret:db.name\nhyperfleet-api=my-db-secret:db.name'
+[ "$DB_NAME_REFS" = "$EXPECTED_DB_NAME_REFS" ] || fail "expected db-migrate and hyperfleet-api to reference my-db-secret:db.name for HYPERFLEET_DATABASE_NAME, got: ${DB_NAME_REFS:-<missing>}"
+echo "$OUTPUT" | kubeconform_validate
 pass "External database config template"
 
 run_test "template with autoscaling"
