@@ -170,10 +170,8 @@ OUTPUT=$(render \
   --set database.postgresql.enabled=false \
   --set database.external.enabled=true \
   --set database.external.secretName=my-db-secret)
-assert_contains "$OUTPUT" 'name: my-db-secret' \
-  "expected the external database Secret to be referenced by name"
-assert_contains "$OUTPUT" 'key: db.name' \
-  "expected the database name to come from the db.name Secret key"
+DB_NAME_REF=$(echo "$OUTPUT" | $YQ eval '[.. | select(.name? == "HYPERFLEET_DATABASE_NAME") | .valueFrom.secretKeyRef] | unique | .[] | .name + ":" + .key' -)
+[ "$DB_NAME_REF" = "my-db-secret:db.name" ] || fail "expected HYPERFLEET_DATABASE_NAME to reference my-db-secret:db.name, got: ${DB_NAME_REF:-<missing>}"
 echo "$OUTPUT" | kubeconform_validate
 pass "External database config template"
 
