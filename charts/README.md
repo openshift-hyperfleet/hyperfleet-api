@@ -22,6 +22,30 @@ helm install hyperfleet-api oci://REGISTRY/hyperfleet-api \
 | **Built-in PostgreSQL** | Development / testing | `database.postgresql.enabled=true` (default) |
 | **External database** | Production | `database.external.enabled=true`, `database.external.secretName=<secret>` |
 
+## Transport Security (ADR-0033)
+
+Every direct PostgreSQL connection must verify the server: `sslmode=verify-full`
+against the CA bundle carried in the connection Secret's `ca.crt` key. The API
+validates its effective settings at startup and refuses to start otherwise
+(`require` and `verify-ca` are weaker than the floor and never accepted).
+
+- **External database**: the Secret must include `ca.crt` alongside the
+  connection keys; the chart mounts it at `config.database.ssl.root_cert_file`
+  and defaults to `verify-full`. A Secret without `ca.crt` fails closed at
+  startup, by design.
+- **Built-in PostgreSQL**: serves no TLS today, so the chart renders
+  ADR-0033's dev opt-down (`sslmode=disable` with `database.ssl.dev_opt_down=true`)
+  for it — valid for ephemeral local development only. HYPERFLEET-1886 will
+  issue the embedded PostgreSQL's certificate and remove the opt-down.
+
+**CA rotation and trust reload**: the API reads the CA bundle from the mounted
+Secret at connection setup and does not live-reload it — a pod restart picks up
+an updated `ca.crt`. Rotation is the instance owner's action, ordered so no
+coordination window is needed: add the new CA to the Secret's `ca.crt` (the
+bundle may hold more than one CA), restart the API pods, and only then switch
+the server certificate. A certificate switched before the bundle is updated
+fails closed.
+
 ## Maintainers
 
 | Name | Email | Url |
@@ -44,7 +68,7 @@ helm install hyperfleet-api oci://REGISTRY/hyperfleet-api \
 | ports.api | int | `8000` | API server port |
 | ports.health | int | `8080` | Health check endpoint port |
 | ports.metrics | int | `9090` | Prometheus metrics endpoint port |
-| config | object | `{"database":{"debug":false,"dialect":"postgres","host":"","name":"hyperfleet","pool":{"conn_max_idle_time":"1m","conn_max_lifetime":"5m","conn_retry_attempts":10,"conn_retry_interval":"3s","max_connections":50,"max_idle_connections":10,"request_timeout":"30s"},"port":5432,"ssl":{"mode":"disable","root_cert_file":""}},"entities":[{"kind":"Cluster","name_max_len":53,"name_min_len":3,"plural":"clusters","require_spec_schema":true,"required_adapters":["validation","dns","pullsecret","hypershift"],"spec_schema_name":"ClusterSpec"},{"kind":"NodePool","name_max_len":15,"name_min_len":3,"on_parent_delete":"cascade","parent_kind":"Cluster","plural":"nodepools","require_spec_schema":true,"required_adapters":["validation","hypershift"],"spec_schema_name":"NodePoolSpec"},{"kind":"Channel","plural":"channels","spec_schema_name":"ChannelSpec"},{"kind":"Version","on_parent_delete":"restrict","parent_kind":"Channel","plural":"versions","spec_schema_name":"VersionSpec"},{"kind":"WifConfig","plural":"wifconfigs","spec_schema_name":"WifConfigSpec"}],"existingConfigMap":"","health":{"db_ping_timeout":"2s","host":"0.0.0.0","port":8080,"shutdown_timeout":"20s","tls":{"enabled":false}},"logging":{"format":"json","level":"info","masking":{"enabled":true,"fields":["password","secret","token","api_key","access_token","refresh_token","client_secret"],"headers":["Authorization","X-API-Key","Cookie","X-Auth-Token","X-Forwarded-Authorization","X-HyperFleet-Identity"]},"output":"stdout"},"metrics":{"host":"0.0.0.0","label_metrics_inclusion_duration":"168h","port":9090,"reconciliation_stuck_threshold":"10m","tls":{"enabled":false}},"server":{"host":"0.0.0.0","hostname":"","jwt":{"configs":[],"enabled":false},"port":8000,"tenant":{"claims_enabled":false,"dimensions":[],"enabled":false,"system_header":""},"timeouts":{"read":"5s","write":"30s"},"tls":{"cert_file":"","enabled":false,"key_file":""}}}` | Application configuration. All settings in this section generate the ConfigMap consumed by the API server. Set `config.existingConfigMap` to use a pre-existing ConfigMap instead. |
+| config | object | `{"database":{"debug":false,"dialect":"postgres","host":"","name":"hyperfleet","pool":{"conn_max_idle_time":"1m","conn_max_lifetime":"5m","conn_retry_attempts":10,"conn_retry_interval":"3s","max_connections":50,"max_idle_connections":10,"request_timeout":"30s"},"port":5432,"ssl":{"dev_opt_down":false,"mode":"verify-full","root_cert_file":"/etc/hyperfleet/db-ca/ca.crt"}},"entities":[{"kind":"Cluster","name_max_len":53,"name_min_len":3,"plural":"clusters","require_spec_schema":true,"required_adapters":["validation","dns","pullsecret","hypershift"],"spec_schema_name":"ClusterSpec"},{"kind":"NodePool","name_max_len":15,"name_min_len":3,"on_parent_delete":"cascade","parent_kind":"Cluster","plural":"nodepools","require_spec_schema":true,"required_adapters":["validation","hypershift"],"spec_schema_name":"NodePoolSpec"},{"kind":"Channel","plural":"channels","spec_schema_name":"ChannelSpec"},{"kind":"Version","on_parent_delete":"restrict","parent_kind":"Channel","plural":"versions","spec_schema_name":"VersionSpec"},{"kind":"WifConfig","plural":"wifconfigs","spec_schema_name":"WifConfigSpec"}],"existingConfigMap":"","health":{"db_ping_timeout":"2s","host":"0.0.0.0","port":8080,"shutdown_timeout":"20s","tls":{"enabled":false}},"logging":{"format":"json","level":"info","masking":{"enabled":true,"fields":["password","secret","token","api_key","access_token","refresh_token","client_secret"],"headers":["Authorization","X-API-Key","Cookie","X-Auth-Token","X-Forwarded-Authorization","X-HyperFleet-Identity"]},"output":"stdout"},"metrics":{"host":"0.0.0.0","label_metrics_inclusion_duration":"168h","port":9090,"reconciliation_stuck_threshold":"10m","tls":{"enabled":false}},"server":{"host":"0.0.0.0","hostname":"","jwt":{"configs":[],"enabled":false},"port":8000,"tenant":{"claims_enabled":false,"dimensions":[],"enabled":false,"system_header":""},"timeouts":{"read":"5s","write":"30s"},"tls":{"cert_file":"","enabled":false,"key_file":""}}}` | Application configuration. All settings in this section generate the ConfigMap consumed by the API server. Set `config.existingConfigMap` to use a pre-existing ConfigMap instead. |
 | config.existingConfigMap | string | `""` | Use an existing ConfigMap instead of generating one. When set, all other `config.*` values are ignored. |
 | config.server | object | `{"host":"0.0.0.0","hostname":"","jwt":{"configs":[],"enabled":false},"port":8000,"tenant":{"claims_enabled":false,"dimensions":[],"enabled":false,"system_header":""},"timeouts":{"read":"5s","write":"30s"},"tls":{"cert_file":"","enabled":false,"key_file":""}}` | HTTP server settings |
 | config.server.hostname | string | `""` | Public hostname advertised by the API (leave empty for auto-detect) |
@@ -65,15 +89,16 @@ helm install hyperfleet-api oci://REGISTRY/hyperfleet-api \
 | config.server.tenant.claims_enabled | bool | `false` | Read tenant dimensions and system identity from the validated wristband's claims instead of headers (edge+api mode; requires jwt.enabled) |
 | config.server.tenant.system_header | string | `""` | Trusted header identifying system callers that bypass tenant scoping (required when tenant.enabled is true) |
 | config.server.tenant.dimensions | list | `[]` | Tenant dimensions. Each maps a trusted gateway-injected header, and the matching wristband claim, to a tenancy key. When `tenant.enabled: true`, at least one dimension must be present, and at least one dimension must have `required: true`. |
-| config.database | object | `{"debug":false,"dialect":"postgres","host":"","name":"hyperfleet","pool":{"conn_max_idle_time":"1m","conn_max_lifetime":"5m","conn_retry_attempts":10,"conn_retry_interval":"3s","max_connections":50,"max_idle_connections":10,"request_timeout":"30s"},"port":5432,"ssl":{"mode":"disable","root_cert_file":""}}` | Database connection settings. Credentials must be provided via a Secret — see `database.external.secretName` or use the built-in PostgreSQL (`database.postgresql.enabled`). |
+| config.database | object | `{"debug":false,"dialect":"postgres","host":"","name":"hyperfleet","pool":{"conn_max_idle_time":"1m","conn_max_lifetime":"5m","conn_retry_attempts":10,"conn_retry_interval":"3s","max_connections":50,"max_idle_connections":10,"request_timeout":"30s"},"port":5432,"ssl":{"dev_opt_down":false,"mode":"verify-full","root_cert_file":"/etc/hyperfleet/db-ca/ca.crt"}}` | Database connection settings. Credentials must be provided via a Secret — see `database.external.secretName` or use the built-in PostgreSQL (`database.postgresql.enabled`). |
 | config.database.dialect | string | `"postgres"` | SQL dialect |
 | config.database.host | string | `""` | Database host (auto-set when using the built-in PostgreSQL) |
 | config.database.port | int | `5432` | Database port |
 | config.database.name | string | `"hyperfleet"` | Database name |
 | config.database.debug | bool | `false` | Enable SQL debug logging |
-| config.database.ssl | object | `{"mode":"disable","root_cert_file":""}` | SSL / TLS settings for the database connection |
-| config.database.ssl.mode | string | `"disable"` | SSL mode (`disable`, `require`, `verify-ca`, `verify-full`) |
-| config.database.ssl.root_cert_file | string | `""` | Path to the CA root certificate |
+| config.database.ssl | object | `{"dev_opt_down":false,"mode":"verify-full","root_cert_file":"/etc/hyperfleet/db-ca/ca.crt"}` | SSL / TLS settings for the database connection (ADR-0033) |
+| config.database.ssl.mode | string | `"verify-full"` | SSL mode. ADR-0033's transport floor is `verify-full` with a CA bundle; `disable` is allowed only for ephemeral local development (kind's embedded PostgreSQL, testcontainers). Ignored when the built-in PostgreSQL is enabled: it serves no TLS, so the chart renders the dev opt-down for it (removed by HYPERFLEET-1886). |
+| config.database.ssl.root_cert_file | string | `"/etc/hyperfleet/db-ca/ca.crt"` | Path to the CA bundle, mounted from the connection Secret's `ca.crt` key. Required with `verify-full`. |
+| config.database.ssl.dev_opt_down | bool | `false` | Dev-only departure from ADR-0033's floor, acknowledging `sslmode=disable` for kind's embedded PostgreSQL or testcontainers. Never set in production. Remove when HYPERFLEET-1886 issues the embedded PostgreSQL's certificate. |
 | config.database.pool | object | `{"conn_max_idle_time":"1m","conn_max_lifetime":"5m","conn_retry_attempts":10,"conn_retry_interval":"3s","max_connections":50,"max_idle_connections":10,"request_timeout":"30s"}` | Connection pool tuning |
 | config.database.pool.max_connections | int | `50` | Maximum number of open connections |
 | config.database.pool.max_idle_connections | int | `10` | Maximum number of idle connections |
@@ -139,7 +164,7 @@ helm install hyperfleet-api oci://REGISTRY/hyperfleet-api \
 | database | object | `{"external":{"enabled":false,"secretName":""},"postgresql":{"database":"hyperfleet","enabled":true,"image":"docker.io/library/postgres:14.25","password":"hyperfleet-dev-password","persistence":{"enabled":false,"size":"1Gi","storageClass":""},"port":5432,"resources":{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"100m","memory":"128Mi"}},"user":"hyperfleet"}}` | Database infrastructure settings. For **production**, set `database.external.enabled=true` and supply a secret with connection details. For **development**, the built-in PostgreSQL pod is enabled by default. |
 | database.external | object | `{"enabled":false,"secretName":""}` | External database configuration (production) |
 | database.external.enabled | bool | `false` | Use an external database instead of the built-in PostgreSQL |
-| database.external.secretName | string | `""` | Name of an existing Secret with keys: `db.host`, `db.port`, `db.name`, `db.user`, `db.password` |
+| database.external.secretName | string | `""` | Name of an existing Secret with keys: `db.host`, `db.port`, `db.name`, `db.user`, `db.password`, and `ca.crt` (the CA bundle ADR-0033 requires; mounted at the ssl.root_cert_file path) |
 | database.postgresql | object | `{"database":"hyperfleet","enabled":true,"image":"docker.io/library/postgres:14.25","password":"hyperfleet-dev-password","persistence":{"enabled":false,"size":"1Gi","storageClass":""},"port":5432,"resources":{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"100m","memory":"128Mi"}},"user":"hyperfleet"}` | Built-in PostgreSQL for development and testing |
 | database.postgresql.enabled | bool | `true` | Deploy a single-pod PostgreSQL instance |
 | database.postgresql.image | string | `"docker.io/library/postgres:14.25"` | PostgreSQL container image |

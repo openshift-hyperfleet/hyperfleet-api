@@ -25,6 +25,10 @@ func SetMinimalTestEnv(t *testing.T) {
 	t.Setenv("HYPERFLEET_DATABASE_NAME", "test")
 	t.Setenv("HYPERFLEET_DATABASE_USERNAME", "test")
 	t.Setenv("HYPERFLEET_DATABASE_PASSWORD", "test")
+	// ADR-0033 transport floor: the happy path is verify-full with a CA
+	// bundle; the path is not stat'ed at validation time.
+	t.Setenv("HYPERFLEET_DATABASE_SSL_MODE", "verify-full")
+	t.Setenv("HYPERFLEET_DATABASE_SSL_ROOT_CERT_FILE", "/tmp/test-ca.crt")
 
 	// Logging config - minimal required
 	t.Setenv("HYPERFLEET_LOGGING_LEVEL", "info")

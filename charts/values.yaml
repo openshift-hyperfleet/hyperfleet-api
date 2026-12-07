@@ -138,12 +138,22 @@ config:
     # -- Enable SQL debug logging
     debug: false
 
-    # -- SSL / TLS settings for the database connection
+    # -- SSL / TLS settings for the database connection (ADR-0033)
     ssl:
-      # -- SSL mode (`disable`, `require`, `verify-ca`, `verify-full`)
-      mode: disable
-      # -- Path to the CA root certificate
-      root_cert_file: ""
+      # -- SSL mode. ADR-0033's transport floor is `verify-full` with a CA
+      # bundle; `disable` is allowed only for ephemeral local development
+      # (kind's embedded PostgreSQL, testcontainers). Ignored when the
+      # built-in PostgreSQL is enabled: it serves no TLS, so the chart
+      # renders the dev opt-down for it (removed by HYPERFLEET-1886).
+      mode: verify-full
+      # -- Path to the CA bundle, mounted from the connection Secret's
+      # `ca.crt` key. Required with `verify-full`.
+      root_cert_file: /etc/hyperfleet/db-ca/ca.crt
+      # -- Dev-only departure from ADR-0033's floor, acknowledging
+      # `sslmode=disable` for kind's embedded PostgreSQL or testcontainers.
+      # Never set in production. Remove when HYPERFLEET-1886 issues the
+      # embedded PostgreSQL's certificate.
+      dev_opt_down: false
 
     # -- Connection pool tuning
     pool:
@@ -386,7 +396,8 @@ database:
     # -- Use an external database instead of the built-in PostgreSQL
     enabled: false
     # -- Name of an existing Secret with keys: `db.host`, `db.port`,
-    # `db.name`, `db.user`, `db.password`
+    # `db.name`, `db.user`, `db.password`, and `ca.crt` (the CA bundle
+    # ADR-0033 requires; mounted at the ssl.root_cert_file path)
     secretName: ""
 
   # -- Built-in PostgreSQL for development and testing

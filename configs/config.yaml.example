@@ -52,8 +52,9 @@ database:
   debug: false                      # Enable database debug logging
 
   ssl:
-    mode: disable                   # SSL mode (disable, require, verify-ca, verify-full)
-    root_cert_file: ""              # Root certificate file (for SSL)
+    mode: verify-full               # SSL mode — ADR-0033 floor is verify-full; disable is dev-only
+    root_cert_file: ""              # CA bundle path (required with verify-full; from the connection Secret's ca.crt)
+    dev_opt_down: false             # Dev-only escape hatch (kind, testcontainers); never set in production
 
   pool:
     max_connections: 50             # Maximum open connections

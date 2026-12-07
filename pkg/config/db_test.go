@@ -696,3 +696,85 @@ func TestSetLogLevel(t *testing.T) {
 		})
 	}
 }
+
+func TestDatabaseConfigValidate(t *testing.T) {
+	tests := []struct {
+		name        string
+		mode        string
+		rootCert    string
+		expectMsg   string
+		devOptDown  bool
+		expectError bool
+	}{
+		{
+			name:        "verify-full with CA bundle passes",
+			mode:        "verify-full",
+			rootCert:    "/etc/hyperfleet/db-ca/ca.crt",
+			expectError: false,
+		},
+		{
+			name:        "verify-full without CA bundle fails",
+			mode:        "verify-full",
+			rootCert:    "",
+			expectError: true,
+			expectMsg:   "root_cert_file is required",
+		},
+		{
+			name:        "disable without dev opt-down fails",
+			mode:        "disable",
+			expectError: true,
+			expectMsg:   "does not meet ADR-0033's transport floor",
+		},
+		{
+			name:        "disable with dev opt-down passes",
+			mode:        "disable",
+			devOptDown:  true,
+			expectError: false,
+		},
+		{
+			name:        "require fails even with dev opt-down",
+			mode:        "require",
+			devOptDown:  true,
+			expectError: true,
+			expectMsg:   "weaker than ADR-0033's floor",
+		},
+		{
+			name:        "verify-ca fails even with dev opt-down",
+			mode:        "verify-ca",
+			devOptDown:  true,
+			expectError: true,
+			expectMsg:   "weaker than ADR-0033's floor",
+		},
+		{
+			name:        "empty mode fails",
+			mode:        "",
+			expectError: true,
+			expectMsg:   "ssl.mode is required",
+		},
+		{
+			name:        "unsupported mode fails",
+			mode:        "prefer",
+			expectError: true,
+			expectMsg:   "not a supported sslmode",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := &DatabaseConfig{
+				SSL: SSLConfig{
+					Mode:         tt.mode,
+					RootCertFile: tt.rootCert,
+					DevOptDown:   tt.devOptDown,
+				},
+			}
+			err := config.Validate()
+			if tt.expectError {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.expectMsg)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}

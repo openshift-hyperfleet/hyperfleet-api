@@ -24,6 +24,30 @@ helm install {{ template "chart.name" . }} oci://REGISTRY/{{ template "chart.nam
 | **Built-in PostgreSQL** | Development / testing | `database.postgresql.enabled=true` (default) |
 | **External database** | Production | `database.external.enabled=true`, `database.external.secretName=<secret>` |
 
+## Transport Security (ADR-0033)
+
+Every direct PostgreSQL connection must verify the server: `sslmode=verify-full`
+against the CA bundle carried in the connection Secret's `ca.crt` key. The API
+validates its effective settings at startup and refuses to start otherwise
+(`require` and `verify-ca` are weaker than the floor and never accepted).
+
+- **External database**: the Secret must include `ca.crt` alongside the
+  connection keys; the chart mounts it at `config.database.ssl.root_cert_file`
+  and defaults to `verify-full`. A Secret without `ca.crt` fails closed at
+  startup, by design.
+- **Built-in PostgreSQL**: serves no TLS today, so the chart renders
+  ADR-0033's dev opt-down (`sslmode=disable` with `database.ssl.dev_opt_down=true`)
+  for it — valid for ephemeral local development only. HYPERFLEET-1886 will
+  issue the embedded PostgreSQL's certificate and remove the opt-down.
+
+**CA rotation and trust reload**: the API reads the CA bundle from the mounted
+Secret at connection setup and does not live-reload it — a pod restart picks up
+an updated `ca.crt`. Rotation is the instance owner's action, ordered so no
+coordination window is needed: add the new CA to the Secret's `ca.crt` (the
+bundle may hold more than one CA), restart the API pods, and only then switch
+the server certificate. A certificate switched before the bundle is updated
+fails closed.
+
 {{ template "chart.maintainersSection" . }}
 
 {{ template "chart.requirementsSection" . }}

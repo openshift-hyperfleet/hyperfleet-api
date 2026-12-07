@@ -170,3 +170,17 @@ Database environment variables (using secretKeyRef - Kubernetes best practice)
       key: db.password
 {{- end }}
 {{- end }}
+
+{{/*
+Database CA bundle volume mount (ADR-0033). Mounted only for the external
+database, whose Secret carries the ca.crt key; the mounted path is what
+config.database.ssl.root_cert_file points to. The built-in PostgreSQL serves
+no TLS (HYPERFLEET-1886 adds it), so it mounts nothing.
+*/}}
+{{- define "hyperfleet-api.databaseCAMount" -}}
+{{- if .Values.database.external.enabled }}
+- name: db-ca
+  mountPath: /etc/hyperfleet/db-ca
+  readOnly: true
+{{- end }}
+{{- end }}

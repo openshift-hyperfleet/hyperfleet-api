@@ -45,6 +45,13 @@ type DatabaseConfig struct {
 type SSLConfig struct {
 	Mode         string `mapstructure:"mode" json:"mode" validate:"required,oneof=disable require verify-ca verify-full"`
 	RootCertFile string `mapstructure:"root_cert_file" json:"root_cert_file"`
+	// DevOptDown acknowledges a departure from ADR-0033's transport floor.
+	// It exists for ephemeral local development only (kind's embedded
+	// PostgreSQL, testcontainers) and permits sslmode=disable; production
+	// deployments must not set it. ADR-0033's other departure — the
+	// same-pod proxy exception — is a deployment property this code cannot
+	// check; deployments using it document the boundary instead.
+	DevOptDown bool `mapstructure:"dev_opt_down" json:"dev_opt_down"`
 }
 
 // PoolConfig holds connection pool configuration
@@ -137,6 +144,49 @@ func (c *DatabaseConfig) ResolveFileOverrides() error {
 	return nil
 }
 
+// Validate enforces ADR-0033's transport-security floor: a direct
+// PostgreSQL connection must verify the server's identity —
+// sslmode=verify-full against a trusted CA bundle — or carry one of the
+// record's two departures: the dev opt-down (explicitly acknowledged via
+// database.ssl.dev_opt_down) or the same-pod proxy exception (a deployment
+// property this code cannot check; deployments using it document the
+// boundary). Modes weaker than the floor — require and verify-ca — are
+// never acceptable: require encrypts without authenticating the server,
+// verify-ca skips the hostname check.
+//
+// Validation runs on the effective settings at config load, before any
+// connection opens: serve and migrate share this path, so the runtime and
+// the migration connections both fail closed.
+func (c *DatabaseConfig) Validate() error {
+	switch c.SSL.Mode {
+	case "verify-full":
+		if c.SSL.RootCertFile == "" {
+			return fmt.Errorf(
+				"database.ssl.root_cert_file is required with sslmode=verify-full (ADR-0033):" +
+					" the CA bundle comes from the connection Secret's ca.crt key")
+		}
+		return nil
+	case disable:
+		if !c.SSL.DevOptDown {
+			return fmt.Errorf(
+				"database.ssl.mode=disable does not meet ADR-0033's transport floor" +
+					" (verify-full with a trusted CA bundle); set database.ssl.dev_opt_down=true" +
+					" only for ephemeral local development (kind's embedded PostgreSQL," +
+					" testcontainers)")
+		}
+		return nil
+	case "require", "verify-ca":
+		return fmt.Errorf(
+			"database.ssl.mode=%s is weaker than ADR-0033's floor (verify-full): require"+
+				" encrypts without verifying the server, verify-ca skips the hostname check;"+
+				" use verify-full with database.ssl.root_cert_file", c.SSL.Mode)
+	case "":
+		return fmt.Errorf("database.ssl.mode is required (ADR-0033 floor: verify-full)")
+	default:
+		return fmt.Errorf("database.ssl.mode=%q is not a supported sslmode", c.SSL.Mode)
+	}
+}
+
 // NewDatabaseConfig returns default DatabaseConfig values
 // These defaults can be overridden by config file, env vars, or CLI flags
 // Includes defaults from HYPERFLEET-694 for connection pool management
@@ -152,7 +202,11 @@ func NewDatabaseConfig() *DatabaseConfig {
 		Password: "",
 		Debug:    false,
 		SSL: SSLConfig{
-			Mode:         "disable",
+			// No default mode: an unset sslmode must fail validation
+			// (ADR-0033 fail-closed) rather than silently default to
+			// plaintext. Supply it via the config file,
+			// HYPERFLEET_DATABASE_SSL_MODE, or the --db-ssl-mode flag.
+			Mode:         "",
 			RootCertFile: "",
 		},
 		Pool: PoolConfig{

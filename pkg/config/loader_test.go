@@ -33,6 +33,9 @@ database:
   name: "testdb"
   username: "testuser"
   password: "testpass"
+  ssl:
+    mode: verify-full
+    root_cert_file: /tmp/test-ca.crt
 logging:
   level: "debug"
 metrics:
@@ -287,6 +290,9 @@ database:
   name: "filedb"
   username: "test"
   password: "test"
+  ssl:
+    mode: verify-full
+    root_cert_file: /tmp/test-ca.crt
 logging:
   level: "info"
   format: "file-format"
