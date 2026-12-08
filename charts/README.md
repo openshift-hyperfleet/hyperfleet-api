@@ -49,7 +49,9 @@ validates its effective settings at startup and refuses to start otherwise
   before the API starts. For a same-pod proxy, set `proxy_exception=true`,
   `mode: disable` and a loopback IP host such as `127.0.0.1` (`localhost`
   is rejected); for `verify-full`, supply the CA via
-  `extraVolumes`/`extraVolumeMounts`. `dev_opt_down` is refused in this
+  `extraVolumes`/`extraVolumeMounts` mounted at exactly
+  `/etc/hyperfleet/db-ca/ca.crt` — the render rejects any other
+  `root_cert_file` with `verify-full`. `dev_opt_down` is refused in this
   mode, as on the external path.
 - **Proxy-terminated TLS** (ADR-0033's production departure): a deployment
   may connect in plaintext to a same-pod proxy (e.g. the Cloud SQL Auth
@@ -57,6 +59,10 @@ validates its effective settings at startup and refuses to start otherwise
   `config.database.ssl.proxy_exception=true` — valid only with
   `sslmode=disable` and a loopback or Unix-socket `db.host`; the API fails
   closed on anything else, since the unverified hop must not leave the pod.
+  The proxy must run under `nativeSidecars`, not `sidecars`: the
+  `db-migrate` init container starts before regular sidecars, so a proxy
+  placed in `sidecars` leaves it unable to connect and the pod stuck in
+  init — that pattern has no valid TLS setting.
   The proxy verifying its own connection to PostgreSQL, and documenting the
   boundary, remain the deployment's responsibility (see
   `docs/cloudsql-proxy-setup.md`).
