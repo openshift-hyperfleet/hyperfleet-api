@@ -152,7 +152,7 @@ config:
       # -- Dev-only departure from ADR-0033's floor, acknowledging
       # `sslmode=disable` for kind's embedded PostgreSQL or testcontainers.
       # Never set in production — the chart fails the render if it is set
-      # on the external database path; the production departure is
+      # outside the built-in PostgreSQL; the production departure is
       # `proxy_exception` below. Remove when HYPERFLEET-1886 issues the
       # embedded PostgreSQL's certificate.
       dev_opt_down: false
@@ -621,9 +621,12 @@ validationSchema:
 
 # -- Additional environment variables injected into the API container.
 # Use sparingly — prefer `config.*` values above. Must not set
-# HYPERFLEET_SERVER_TLS_ENABLED: rendering fails if it does, since that env
-# var would override config.server.tls.enabled at runtime without the chart
-# knowing, leaving the Service/container port advertising the wrong protocol.
+# HYPERFLEET_SERVER_TLS_ENABLED, HYPERFLEET_DATABASE_SSL_MODE, or
+# HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN: rendering fails if it does, since
+# those env vars would override the chart-rendered config at runtime without
+# the chart knowing, bypassing ADR-0033's transport floor and the dev
+# opt-down's scoping (or, for TLS, leaving the Service advertising the wrong
+# protocol).
 extraEnv: []
 
 # -- Extra volume mounts added to the API container

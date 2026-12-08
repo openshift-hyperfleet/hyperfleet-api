@@ -207,6 +207,16 @@ OUTPUT=$(render \
 assert_contains "$OUTPUT" 'must be /etc/hyperfleet/db-ca/ca.crt' "expected the custom root_cert_file to fail the render"
 pass "Custom root_cert_file refused with verify-full"
 
+run_test "extraEnv cannot override the database SSL settings"
+OUTPUT=$(render \
+  --set database.postgresql.enabled=false \
+  --set database.external.enabled=true \
+  --set database.external.secretName=my-db-secret \
+  --set-json 'extraEnv=[{"name":"HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN","value":"true"}]' 2>&1 || true)
+assert_contains "$OUTPUT" 'must not set HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN' "expected the extraEnv override to fail the render"
+pass "ExtraEnv database SSL override refused"
+
+
 
 run_test "template with autoscaling"
 render \

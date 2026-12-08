@@ -26,8 +26,11 @@ var simpleDSNValuePattern = regexp.MustCompile(`^[a-zA-Z0-9.-]+$`)
 // DatabaseConfig holds database connection configuration
 // Follows HyperFleet Configuration Standard
 type DatabaseConfig struct {
-	Dialect      string     `mapstructure:"dialect" json:"dialect" validate:"required,oneof=postgres"`
-	Host         string     `mapstructure:"host" json:"host" validate:"required,hostname|ip"`
+	Dialect string `mapstructure:"dialect" json:"dialect" validate:"required,oneof=postgres"`
+	// Host accepts a hostname, an IP, or an absolute Unix socket path
+	// (ADR-0033's proxy confinement accepts sockets, e.g.
+	// /cloudsql/project/region/instance behind a same-pod proxy).
+	Host         string     `mapstructure:"host" json:"host" validate:"required,hostname|ip|startswith=/"`
 	HostFile     string     `mapstructure:"host_file" json:"host_file"`
 	Name         string     `mapstructure:"name" json:"name" validate:"required"`
 	NameFile     string     `mapstructure:"name_file" json:"name_file"`

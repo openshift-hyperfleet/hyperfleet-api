@@ -423,3 +423,29 @@ func TestConfigLoader_FlagParsing(t *testing.T) {
 	Expect(cfg.Server.JWT.Enabled).To(BeFalse(), "bool parsing")
 	Expect(cfg.Database.Pool.MaxConnections).To(Equal(50), "int parsing")
 }
+
+// TestConfigLoader_UnixSocketHostWithProxyException verifies the loader
+// accepts ADR-0033's proxy-exception shape end to end: a Unix-socket host
+// (which is neither a hostname nor an IP, so the Host struct tag must
+// explicitly allow it) with sslmode=disable and the proxy acknowledgment.
+// The DatabaseConfig.Validate unit tests bypass the struct-tag validation,
+// so this is the only coverage of the two layers agreeing.
+func TestConfigLoader_UnixSocketHostWithProxyException(t *testing.T) {
+	RegisterTestingT(t)
+
+	SetMinimalTestEnv(t)
+	t.Setenv("HYPERFLEET_DATABASE_HOST", "/cloudsql/project/region/instance")
+	t.Setenv("HYPERFLEET_DATABASE_SSL_MODE", "disable")
+	t.Setenv("HYPERFLEET_DATABASE_SSL_ROOT_CERT_FILE", "")
+	t.Setenv("HYPERFLEET_DATABASE_SSL_PROXY_EXCEPTION", "true")
+
+	loader := NewConfigLoader()
+	cmd := &cobra.Command{}
+	ctx := context.Background()
+
+	cfg, err := loader.Load(ctx, cmd)
+
+	Expect(err).NotTo(HaveOccurred())
+	Expect(cfg.Database.Host).To(Equal("/cloudsql/project/region/instance"))
+	Expect(cfg.Database.SSL.ProxyException).To(BeTrue())
+}

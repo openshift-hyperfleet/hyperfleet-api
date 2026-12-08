@@ -1,6 +1,6 @@
 # hyperfleet-api
 
-![Version: 1.4.1](https://img.shields.io/badge/Version-1.4.1-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.0.0-dev](https://img.shields.io/badge/AppVersion-0.0.0--dev-informational?style=flat-square)
+![Version: 2.0.0](https://img.shields.io/badge/Version-2.0.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.0.0-dev](https://img.shields.io/badge/AppVersion-0.0.0--dev-informational?style=flat-square)
 
 HyperFleet API - Cluster Lifecycle Management Service
 
@@ -41,9 +41,13 @@ validates its effective settings at startup and refuses to start otherwise
   and nowhere else, and the render fails on any other value with
   `verify-full`.
 - **No database mode** (`database.postgresql.enabled=false` and
-  `database.external.enabled=false`): the `config.database.ssl` values pass
-  through as set and the chart mounts nothing — the deployment has no
-  database to connect to, so the rendered TLS settings are inert.
+  `database.external.enabled=false`, e.g. a proxy in `nativeSidecars`): the
+  API still connects to `config.database.host` (`localhost` when unset) and
+  validates `config.database.ssl` at startup, but the chart mounts no CA.
+  For a same-pod proxy, set `proxy_exception=true`, `mode: disable` and a
+  loopback IP host such as `127.0.0.1` (`localhost` is rejected); for
+  `verify-full`, supply the CA via `extraVolumes`/`extraVolumeMounts`.
+  `dev_opt_down` is refused in this mode, as on the external path.
 - **Proxy-terminated TLS** (ADR-0033's production departure): a deployment
   may connect in plaintext to a same-pod proxy (e.g. the Cloud SQL Auth
   Proxy on `127.0.0.1`) that verifies PostgreSQL. Acknowledge it with
@@ -118,7 +122,7 @@ fails closed.
 | config.database.ssl | object | `{"dev_opt_down":false,"mode":"verify-full","proxy_exception":false,"root_cert_file":"/etc/hyperfleet/db-ca/ca.crt"}` | SSL / TLS settings for the database connection (ADR-0033) |
 | config.database.ssl.mode | string | `"verify-full"` | SSL mode. ADR-0033's transport floor is `verify-full` with a CA bundle; `disable` is allowed only for ephemeral local development (kind's embedded PostgreSQL, testcontainers). Ignored when the built-in PostgreSQL is enabled: it serves no TLS, so the chart renders the dev opt-down for it (removed by HYPERFLEET-1886). |
 | config.database.ssl.root_cert_file | string | `"/etc/hyperfleet/db-ca/ca.crt"` | Path to the CA bundle, mounted from the connection Secret's `ca.crt` key. Required with `verify-full`. |
-| config.database.ssl.dev_opt_down | bool | `false` | Dev-only departure from ADR-0033's floor, acknowledging `sslmode=disable` for kind's embedded PostgreSQL or testcontainers. Never set in production — the chart fails the render if it is set on the external database path; the production departure is `proxy_exception` below. Remove when HYPERFLEET-1886 issues the embedded PostgreSQL's certificate. |
+| config.database.ssl.dev_opt_down | bool | `false` | Dev-only departure from ADR-0033's floor, acknowledging `sslmode=disable` for kind's embedded PostgreSQL or testcontainers. Never set in production — the chart fails the render if it is set outside the built-in PostgreSQL; the production departure is `proxy_exception` below. Remove when HYPERFLEET-1886 issues the embedded PostgreSQL's certificate. |
 | config.database.ssl.proxy_exception | bool | `false` | ADR-0033's proxy-terminated TLS departure: the app connects in plaintext to a same-pod proxy (e.g. the Cloud SQL Auth Proxy on 127.0.0.1) that verifies PostgreSQL. Valid only with `mode: disable` and a loopback or Unix-socket host — the API fails closed otherwise. The proxy verifying its own connection, and the deployment documenting the boundary, remain the deployment's responsibility. |
 | config.database.pool | object | `{"conn_max_idle_time":"1m","conn_max_lifetime":"5m","conn_retry_attempts":10,"conn_retry_interval":"3s","max_connections":50,"max_idle_connections":10,"request_timeout":"30s"}` | Connection pool tuning |
 | config.database.pool.max_connections | int | `50` | Maximum number of open connections |
@@ -243,7 +247,7 @@ fails closed.
 | validationSchema.enabled | bool | `false` | Enable spec validation |
 | validationSchema.existingConfigMap | string | `""` | Use an existing ConfigMap (must contain an `openapi.yaml` key). When set, `validationSchema.content` is ignored. |
 | validationSchema.content | string | `""` | Inline OpenAPI 3.0 schema content. Must define spec schemas matching `spec_schema_name` for each entity (e.g. `ClusterSpec`, `NodePoolSpec`) under `components.schemas`. |
-| extraEnv | list | `[]` | Additional environment variables injected into the API container. Use sparingly — prefer `config.*` values above. Must not set HYPERFLEET_SERVER_TLS_ENABLED: rendering fails if it does, since that env var would override config.server.tls.enabled at runtime without the chart knowing, leaving the Service/container port advertising the wrong protocol. |
+| extraEnv | list | `[]` | Additional environment variables injected into the API container. Use sparingly — prefer `config.*` values above. Must not set HYPERFLEET_SERVER_TLS_ENABLED, HYPERFLEET_DATABASE_SSL_MODE, or HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN: rendering fails if it does, since those env vars would override the chart-rendered config at runtime without the chart knowing, bypassing ADR-0033's transport floor and the dev opt-down's scoping (or, for TLS, leaving the Service advertising the wrong protocol). |
 | extraVolumeMounts | list | `[]` | Extra volume mounts added to the API container |
 | extraVolumes | list | `[]` | Extra volumes added to the pod |
 
