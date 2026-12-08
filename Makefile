@@ -162,9 +162,14 @@ build: generate-all ## Build the hyperfleet-api binary
 install: generate-all ## Build and install binary to GOPATH/bin
 	${GO} install $(GOFLAGS) -ldflags="$(LDFLAGS)" ./cmd/hyperfleet-api
 
-# Common CLI flags for local database access
+# Common CLI flags for local database access. The local container from
+# `make db/setup` serves plaintext PostgreSQL, so the dev targets pair
+# db_sslmode=disable with ADR-0033's dev opt-down (the env var below has no
+# CLI flag; the binary fails closed without it).
 DB_FLAGS = --db-host localhost --db-port $(db_port) --db-name $(db_name) \
-           --db-username $(db_user) --db-password $(db_password)
+           --db-username $(db_user) --db-password $(db_password) \
+           --db-ssl-mode $(db_sslmode)
+DB_DEV_ENV = HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN=true
 
 DEV_TOKEN_FILE := /tmp/hf-dev-token.txt
 export DEV_TOKEN_FILE
@@ -172,7 +177,7 @@ export DEV_TOKEN_FILE
 .PHONY: run
 run: db/migrate ## Run the application with JWT auth
 	@install -m 600 /dev/null "$${DEV_TOKEN_FILE}" && configs/gen-dev-token.sh --new-key > "$${DEV_TOKEN_FILE}"
-	./bin/hyperfleet-api serve $(DB_FLAGS) --config configs/dev.yaml
+	$(DB_DEV_ENV) ./bin/hyperfleet-api serve $(DB_FLAGS) --config configs/dev.yaml
 
 .PHONY: dev-token
 dev-token: ## Generate a fresh JWT using the existing dev key (no server restart needed)
@@ -181,7 +186,7 @@ dev-token: ## Generate a fresh JWT using the existing dev key (no server restart
 
 .PHONY: run-no-auth
 run-no-auth: db/migrate ## Run the application without auth or TLS (local dev)
-	HYPERFLEET_SERVER_JWT_ENABLED=false HYPERFLEET_SERVER_TLS_ENABLED=false ./bin/hyperfleet-api serve $(DB_FLAGS)
+	$(DB_DEV_ENV) HYPERFLEET_SERVER_JWT_ENABLED=false HYPERFLEET_SERVER_TLS_ENABLED=false ./bin/hyperfleet-api serve $(DB_FLAGS)
 
 .PHONY: run/docs
 run/docs: check-container-tool ## Run swagger and host the api spec
@@ -314,7 +319,7 @@ db/setup: check-container-tool ## Start local PostgreSQL container
 
 .PHONY: db/migrate
 db/migrate: build ## Apply database migrations to local PostgreSQL
-	HYPERFLEET_SERVER_JWT_ENABLED=false ./bin/hyperfleet-api migrate $(DB_FLAGS)
+	$(DB_DEV_ENV) HYPERFLEET_SERVER_JWT_ENABLED=false ./bin/hyperfleet-api migrate $(DB_FLAGS)
 
 .PHONY: db/login
 db/login: check-container-tool ## Login to local PostgreSQL

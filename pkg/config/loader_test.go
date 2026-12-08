@@ -449,3 +449,20 @@ func TestConfigLoader_UnixSocketHostWithProxyException(t *testing.T) {
 	Expect(cfg.Database.Host).To(Equal("/cloudsql/project/region/instance"))
 	Expect(cfg.Database.SSL.ProxyException).To(BeTrue())
 }
+
+// TestConfigLoader_RejectsPlaintextWithoutDeparture pins the loader's
+// wiring of DatabaseConfig.Validate (TEST-01): the unit tests cover
+// Validate itself, but nothing else would fail if the call in
+// validateConfig were dropped — every other loader test passes the floor.
+// This is the startup-fail-closed path of HYPERFLEET-1902 end to end.
+func TestConfigLoader_RejectsPlaintextWithoutDeparture(t *testing.T) {
+	RegisterTestingT(t)
+
+	SetMinimalTestEnv(t)
+	t.Setenv("HYPERFLEET_DATABASE_SSL_MODE", "disable")
+	t.Setenv("HYPERFLEET_DATABASE_SSL_ROOT_CERT_FILE", "")
+
+	_, err := NewConfigLoader().Load(context.Background(), &cobra.Command{})
+
+	Expect(err).To(MatchError(ContainSubstring("database config validation failed")))
+}

@@ -141,8 +141,9 @@ config:
     # -- SSL / TLS settings for the database connection (ADR-0033)
     ssl:
       # -- SSL mode. ADR-0033's transport floor is `verify-full` with a CA
-      # bundle; `disable` is allowed only for ephemeral local development
-      # (kind's embedded PostgreSQL, testcontainers). Ignored when the
+      # bundle; `disable` is allowed only with one of the two departures:
+      # `proxy_exception` (same-pod proxy) or the dev opt-down (kind's
+      # embedded PostgreSQL, testcontainers). Ignored when the
       # built-in PostgreSQL is enabled: it serves no TLS, so the chart
       # renders the dev opt-down for it (removed by HYPERFLEET-1886).
       mode: verify-full

@@ -103,7 +103,8 @@ export HYPERFLEET_DATABASE_PORT=5432
 export HYPERFLEET_DATABASE_NAME=hyperfleet
 export HYPERFLEET_DATABASE_USERNAME=hyperfleet
 export HYPERFLEET_DATABASE_PASSWORD=my-password
-export HYPERFLEET_DATABASE_SSL_MODE=require   # for remote databases
+export HYPERFLEET_DATABASE_SSL_MODE=verify-full   # ADR-0033 floor for remote databases
+export HYPERFLEET_DATABASE_SSL_ROOT_CERT_FILE=/path/to/ca.crt   # the server's CA bundle
 ```
 
 ## Running the Service
@@ -467,10 +468,12 @@ make test-integration
 Configure JWT, TLS, and DB SSL with flags, config file, or `HYPERFLEET_*` env vars.
 
 ```bash
-# Local: disable auth, TLS, and DB SSL
+# Local: disable auth, TLS, and DB SSL — the dev opt-down acknowledges the
+# plaintext local container (ADR-0033)
 HYPERFLEET_SERVER_JWT_ENABLED=false \
 HYPERFLEET_SERVER_TLS_ENABLED=false \
 HYPERFLEET_DATABASE_SSL_MODE=disable \
+HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN=true \
 ./bin/hyperfleet-api serve
 
 # Same as above for JWT/TLS (DB SSL follows make db defaults)

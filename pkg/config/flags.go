@@ -45,7 +45,8 @@ func AddDatabaseFlags(cmd *cobra.Command) {
 	cmd.Flags().String("db-password", "", "Database password (prefer env var for security)")
 	cmd.Flags().String("db-name", "", "Database name")
 	cmd.Flags().String("db-dialect", defaults.Dialect, "Database dialect (postgres, mysql)")
-	cmd.Flags().String("db-ssl-mode", defaults.SSL.Mode, "SSL mode (disable, require, verify-ca, verify-full)")
+	cmd.Flags().String("db-ssl-mode", defaults.SSL.Mode,
+		"SSL mode (ADR-0033 floor: verify-full with a root cert file; disable only with the dev opt-down or proxy exception)")
 	cmd.Flags().Bool("db-debug", defaults.Debug, "Enable database debug mode")
 	cmd.Flags().Int("db-max-open-connections", defaults.Pool.MaxConnections, "Maximum open database connections")
 	cmd.Flags().String("db-root-cert-file", defaults.SSL.RootCertFile, "Database root certificate file")
