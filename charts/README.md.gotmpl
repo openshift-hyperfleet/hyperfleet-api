@@ -33,8 +33,28 @@ validates its effective settings at startup and refuses to start otherwise
 
 - **External database**: the Secret must include `ca.crt` alongside the
   connection keys; the chart mounts it at `config.database.ssl.root_cert_file`
-  and defaults to `verify-full`. A Secret without `ca.crt` fails closed at
-  startup, by design.
+  and defaults to `verify-full`. The mount applies only at the floor mode —
+  deployments not using `verify-full` (proxy exception, dev) mount nothing
+  and need no `ca.crt`. With `verify-full` and a Secret missing the key, the
+  pod never reaches the API's own check: the kubelet cannot set up the
+  volume, and the pod stays in `ContainerCreating` with an event naming the
+  missing key. `root_cert_file` must stay at the chart's mounted path
+  (`/etc/hyperfleet/db-ca/ca.crt`) — the chart mounts the Secret's key there
+  and nowhere else, and the render fails on any other value with
+  `verify-full`.
+- **No database mode** (`database.postgresql.enabled=false` and
+  `database.external.enabled=false`): the `config.database.ssl` values pass
+  through as set and the chart mounts nothing — the deployment has no
+  database to connect to, so the rendered TLS settings are inert.
+- **Proxy-terminated TLS** (ADR-0033's production departure): a deployment
+  may connect in plaintext to a same-pod proxy (e.g. the Cloud SQL Auth
+  Proxy on `127.0.0.1`) that verifies PostgreSQL. Acknowledge it with
+  `config.database.ssl.proxy_exception=true` — valid only with
+  `sslmode=disable` and a loopback or Unix-socket `db.host`; the API fails
+  closed on anything else, since the unverified hop must not leave the pod.
+  The proxy verifying its own connection to PostgreSQL, and documenting the
+  boundary, remain the deployment's responsibility (see
+  `docs/cloudsql-proxy-setup.md`).
 - **Built-in PostgreSQL**: serves no TLS today, so the chart renders
   ADR-0033's dev opt-down (`sslmode=disable` with `database.ssl.dev_opt_down=true`)
   for it — valid for ephemeral local development only. HYPERFLEET-1886 will

@@ -31,8 +31,28 @@ validates its effective settings at startup and refuses to start otherwise
 
 - **External database**: the Secret must include `ca.crt` alongside the
   connection keys; the chart mounts it at `config.database.ssl.root_cert_file`
-  and defaults to `verify-full`. A Secret without `ca.crt` fails closed at
-  startup, by design.
+  and defaults to `verify-full`. The mount applies only at the floor mode —
+  deployments not using `verify-full` (proxy exception, dev) mount nothing
+  and need no `ca.crt`. With `verify-full` and a Secret missing the key, the
+  pod never reaches the API's own check: the kubelet cannot set up the
+  volume, and the pod stays in `ContainerCreating` with an event naming the
+  missing key. `root_cert_file` must stay at the chart's mounted path
+  (`/etc/hyperfleet/db-ca/ca.crt`) — the chart mounts the Secret's key there
+  and nowhere else, and the render fails on any other value with
+  `verify-full`.
+- **No database mode** (`database.postgresql.enabled=false` and
+  `database.external.enabled=false`): the `config.database.ssl` values pass
+  through as set and the chart mounts nothing — the deployment has no
+  database to connect to, so the rendered TLS settings are inert.
+- **Proxy-terminated TLS** (ADR-0033's production departure): a deployment
+  may connect in plaintext to a same-pod proxy (e.g. the Cloud SQL Auth
+  Proxy on `127.0.0.1`) that verifies PostgreSQL. Acknowledge it with
+  `config.database.ssl.proxy_exception=true` — valid only with
+  `sslmode=disable` and a loopback or Unix-socket `db.host`; the API fails
+  closed on anything else, since the unverified hop must not leave the pod.
+  The proxy verifying its own connection to PostgreSQL, and documenting the
+  boundary, remain the deployment's responsibility (see
+  `docs/cloudsql-proxy-setup.md`).
 - **Built-in PostgreSQL**: serves no TLS today, so the chart renders
   ADR-0033's dev opt-down (`sslmode=disable` with `database.ssl.dev_opt_down=true`)
   for it — valid for ephemeral local development only. HYPERFLEET-1886 will
@@ -68,7 +88,7 @@ fails closed.
 | ports.api | int | `8000` | API server port |
 | ports.health | int | `8080` | Health check endpoint port |
 | ports.metrics | int | `9090` | Prometheus metrics endpoint port |
-| config | object | `{"database":{"debug":false,"dialect":"postgres","host":"","name":"hyperfleet","pool":{"conn_max_idle_time":"1m","conn_max_lifetime":"5m","conn_retry_attempts":10,"conn_retry_interval":"3s","max_connections":50,"max_idle_connections":10,"request_timeout":"30s"},"port":5432,"ssl":{"dev_opt_down":false,"mode":"verify-full","root_cert_file":"/etc/hyperfleet/db-ca/ca.crt"}},"entities":[{"kind":"Cluster","name_max_len":53,"name_min_len":3,"plural":"clusters","require_spec_schema":true,"required_adapters":["validation","dns","pullsecret","hypershift"],"spec_schema_name":"ClusterSpec"},{"kind":"NodePool","name_max_len":15,"name_min_len":3,"on_parent_delete":"cascade","parent_kind":"Cluster","plural":"nodepools","require_spec_schema":true,"required_adapters":["validation","hypershift"],"spec_schema_name":"NodePoolSpec"},{"kind":"Channel","plural":"channels","spec_schema_name":"ChannelSpec"},{"kind":"Version","on_parent_delete":"restrict","parent_kind":"Channel","plural":"versions","spec_schema_name":"VersionSpec"},{"kind":"WifConfig","plural":"wifconfigs","spec_schema_name":"WifConfigSpec"}],"existingConfigMap":"","health":{"db_ping_timeout":"2s","host":"0.0.0.0","port":8080,"shutdown_timeout":"20s","tls":{"enabled":false}},"logging":{"format":"json","level":"info","masking":{"enabled":true,"fields":["password","secret","token","api_key","access_token","refresh_token","client_secret"],"headers":["Authorization","X-API-Key","Cookie","X-Auth-Token","X-Forwarded-Authorization","X-HyperFleet-Identity"]},"output":"stdout"},"metrics":{"host":"0.0.0.0","label_metrics_inclusion_duration":"168h","port":9090,"reconciliation_stuck_threshold":"10m","tls":{"enabled":false}},"server":{"host":"0.0.0.0","hostname":"","jwt":{"configs":[],"enabled":false},"port":8000,"tenant":{"claims_enabled":false,"dimensions":[],"enabled":false,"system_header":""},"timeouts":{"read":"5s","write":"30s"},"tls":{"cert_file":"","enabled":false,"key_file":""}}}` | Application configuration. All settings in this section generate the ConfigMap consumed by the API server. Set `config.existingConfigMap` to use a pre-existing ConfigMap instead. |
+| config | object | `{"database":{"debug":false,"dialect":"postgres","host":"","name":"hyperfleet","pool":{"conn_max_idle_time":"1m","conn_max_lifetime":"5m","conn_retry_attempts":10,"conn_retry_interval":"3s","max_connections":50,"max_idle_connections":10,"request_timeout":"30s"},"port":5432,"ssl":{"dev_opt_down":false,"mode":"verify-full","proxy_exception":false,"root_cert_file":"/etc/hyperfleet/db-ca/ca.crt"}},"entities":[{"kind":"Cluster","name_max_len":53,"name_min_len":3,"plural":"clusters","require_spec_schema":true,"required_adapters":["validation","dns","pullsecret","hypershift"],"spec_schema_name":"ClusterSpec"},{"kind":"NodePool","name_max_len":15,"name_min_len":3,"on_parent_delete":"cascade","parent_kind":"Cluster","plural":"nodepools","require_spec_schema":true,"required_adapters":["validation","hypershift"],"spec_schema_name":"NodePoolSpec"},{"kind":"Channel","plural":"channels","spec_schema_name":"ChannelSpec"},{"kind":"Version","on_parent_delete":"restrict","parent_kind":"Channel","plural":"versions","spec_schema_name":"VersionSpec"},{"kind":"WifConfig","plural":"wifconfigs","spec_schema_name":"WifConfigSpec"}],"existingConfigMap":"","health":{"db_ping_timeout":"2s","host":"0.0.0.0","port":8080,"shutdown_timeout":"20s","tls":{"enabled":false}},"logging":{"format":"json","level":"info","masking":{"enabled":true,"fields":["password","secret","token","api_key","access_token","refresh_token","client_secret"],"headers":["Authorization","X-API-Key","Cookie","X-Auth-Token","X-Forwarded-Authorization","X-HyperFleet-Identity"]},"output":"stdout"},"metrics":{"host":"0.0.0.0","label_metrics_inclusion_duration":"168h","port":9090,"reconciliation_stuck_threshold":"10m","tls":{"enabled":false}},"server":{"host":"0.0.0.0","hostname":"","jwt":{"configs":[],"enabled":false},"port":8000,"tenant":{"claims_enabled":false,"dimensions":[],"enabled":false,"system_header":""},"timeouts":{"read":"5s","write":"30s"},"tls":{"cert_file":"","enabled":false,"key_file":""}}}` | Application configuration. All settings in this section generate the ConfigMap consumed by the API server. Set `config.existingConfigMap` to use a pre-existing ConfigMap instead. |
 | config.existingConfigMap | string | `""` | Use an existing ConfigMap instead of generating one. When set, all other `config.*` values are ignored. |
 | config.server | object | `{"host":"0.0.0.0","hostname":"","jwt":{"configs":[],"enabled":false},"port":8000,"tenant":{"claims_enabled":false,"dimensions":[],"enabled":false,"system_header":""},"timeouts":{"read":"5s","write":"30s"},"tls":{"cert_file":"","enabled":false,"key_file":""}}` | HTTP server settings |
 | config.server.hostname | string | `""` | Public hostname advertised by the API (leave empty for auto-detect) |
@@ -89,16 +109,17 @@ fails closed.
 | config.server.tenant.claims_enabled | bool | `false` | Read tenant dimensions and system identity from the validated wristband's claims instead of headers (edge+api mode; requires jwt.enabled) |
 | config.server.tenant.system_header | string | `""` | Trusted header identifying system callers that bypass tenant scoping (required when tenant.enabled is true) |
 | config.server.tenant.dimensions | list | `[]` | Tenant dimensions. Each maps a trusted gateway-injected header, and the matching wristband claim, to a tenancy key. When `tenant.enabled: true`, at least one dimension must be present, and at least one dimension must have `required: true`. |
-| config.database | object | `{"debug":false,"dialect":"postgres","host":"","name":"hyperfleet","pool":{"conn_max_idle_time":"1m","conn_max_lifetime":"5m","conn_retry_attempts":10,"conn_retry_interval":"3s","max_connections":50,"max_idle_connections":10,"request_timeout":"30s"},"port":5432,"ssl":{"dev_opt_down":false,"mode":"verify-full","root_cert_file":"/etc/hyperfleet/db-ca/ca.crt"}}` | Database connection settings. Credentials must be provided via a Secret — see `database.external.secretName` or use the built-in PostgreSQL (`database.postgresql.enabled`). |
+| config.database | object | `{"debug":false,"dialect":"postgres","host":"","name":"hyperfleet","pool":{"conn_max_idle_time":"1m","conn_max_lifetime":"5m","conn_retry_attempts":10,"conn_retry_interval":"3s","max_connections":50,"max_idle_connections":10,"request_timeout":"30s"},"port":5432,"ssl":{"dev_opt_down":false,"mode":"verify-full","proxy_exception":false,"root_cert_file":"/etc/hyperfleet/db-ca/ca.crt"}}` | Database connection settings. Credentials must be provided via a Secret — see `database.external.secretName` or use the built-in PostgreSQL (`database.postgresql.enabled`). |
 | config.database.dialect | string | `"postgres"` | SQL dialect |
 | config.database.host | string | `""` | Database host (auto-set when using the built-in PostgreSQL) |
 | config.database.port | int | `5432` | Database port |
 | config.database.name | string | `"hyperfleet"` | Database name |
 | config.database.debug | bool | `false` | Enable SQL debug logging |
-| config.database.ssl | object | `{"dev_opt_down":false,"mode":"verify-full","root_cert_file":"/etc/hyperfleet/db-ca/ca.crt"}` | SSL / TLS settings for the database connection (ADR-0033) |
+| config.database.ssl | object | `{"dev_opt_down":false,"mode":"verify-full","proxy_exception":false,"root_cert_file":"/etc/hyperfleet/db-ca/ca.crt"}` | SSL / TLS settings for the database connection (ADR-0033) |
 | config.database.ssl.mode | string | `"verify-full"` | SSL mode. ADR-0033's transport floor is `verify-full` with a CA bundle; `disable` is allowed only for ephemeral local development (kind's embedded PostgreSQL, testcontainers). Ignored when the built-in PostgreSQL is enabled: it serves no TLS, so the chart renders the dev opt-down for it (removed by HYPERFLEET-1886). |
 | config.database.ssl.root_cert_file | string | `"/etc/hyperfleet/db-ca/ca.crt"` | Path to the CA bundle, mounted from the connection Secret's `ca.crt` key. Required with `verify-full`. |
-| config.database.ssl.dev_opt_down | bool | `false` | Dev-only departure from ADR-0033's floor, acknowledging `sslmode=disable` for kind's embedded PostgreSQL or testcontainers. Never set in production. Remove when HYPERFLEET-1886 issues the embedded PostgreSQL's certificate. |
+| config.database.ssl.dev_opt_down | bool | `false` | Dev-only departure from ADR-0033's floor, acknowledging `sslmode=disable` for kind's embedded PostgreSQL or testcontainers. Never set in production — the chart fails the render if it is set on the external database path; the production departure is `proxy_exception` below. Remove when HYPERFLEET-1886 issues the embedded PostgreSQL's certificate. |
+| config.database.ssl.proxy_exception | bool | `false` | ADR-0033's proxy-terminated TLS departure: the app connects in plaintext to a same-pod proxy (e.g. the Cloud SQL Auth Proxy on 127.0.0.1) that verifies PostgreSQL. Valid only with `mode: disable` and a loopback or Unix-socket host — the API fails closed otherwise. The proxy verifying its own connection, and the deployment documenting the boundary, remain the deployment's responsibility. |
 | config.database.pool | object | `{"conn_max_idle_time":"1m","conn_max_lifetime":"5m","conn_retry_attempts":10,"conn_retry_interval":"3s","max_connections":50,"max_idle_connections":10,"request_timeout":"30s"}` | Connection pool tuning |
 | config.database.pool.max_connections | int | `50` | Maximum number of open connections |
 | config.database.pool.max_idle_connections | int | `10` | Maximum number of idle connections |

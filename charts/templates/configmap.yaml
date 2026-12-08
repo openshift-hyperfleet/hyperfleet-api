@@ -116,10 +116,17 @@ data:
         root_cert_file: ""
         dev_opt_down: true
       {{- else }}
+      {{- if .Values.config.database.ssl.dev_opt_down }}
+      {{- fail "config.database.ssl.dev_opt_down is dev-only (ADR-0033) and cannot be used with database.external; the production departure is proxy_exception" }}
+      {{- end }}
+      {{- if and (eq .Values.config.database.ssl.mode "verify-full") (ne .Values.config.database.ssl.root_cert_file "/etc/hyperfleet/db-ca/ca.crt") }}
+      {{- fail "config.database.ssl.root_cert_file must be /etc/hyperfleet/db-ca/ca.crt with mode=verify-full: the chart mounts the connection Secret's ca.crt at that path and nowhere else" }}
+      {{- end }}
       ssl:
         mode: {{ .Values.config.database.ssl.mode }}
         root_cert_file: {{ .Values.config.database.ssl.root_cert_file | quote }}
-        dev_opt_down: {{ .Values.config.database.ssl.dev_opt_down }}
+        dev_opt_down: false
+        proxy_exception: {{ .Values.config.database.ssl.proxy_exception }}
       {{- end }}
 
       pool:

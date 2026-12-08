@@ -151,9 +151,19 @@ config:
       root_cert_file: /etc/hyperfleet/db-ca/ca.crt
       # -- Dev-only departure from ADR-0033's floor, acknowledging
       # `sslmode=disable` for kind's embedded PostgreSQL or testcontainers.
-      # Never set in production. Remove when HYPERFLEET-1886 issues the
+      # Never set in production — the chart fails the render if it is set
+      # on the external database path; the production departure is
+      # `proxy_exception` below. Remove when HYPERFLEET-1886 issues the
       # embedded PostgreSQL's certificate.
       dev_opt_down: false
+      # -- ADR-0033's proxy-terminated TLS departure: the app connects in
+      # plaintext to a same-pod proxy (e.g. the Cloud SQL Auth Proxy on
+      # 127.0.0.1) that verifies PostgreSQL. Valid only with
+      # `mode: disable` and a loopback or Unix-socket host — the API fails
+      # closed otherwise. The proxy verifying its own connection, and the
+      # deployment documenting the boundary, remain the deployment's
+      # responsibility.
+      proxy_exception: false
 
     # -- Connection pool tuning
     pool:

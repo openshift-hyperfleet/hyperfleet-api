@@ -361,6 +361,7 @@ func (l *ConfigLoader) bindAllEnvVars() {
 	l.bindEnv("database.ssl.mode")
 	l.bindEnv("database.ssl.root_cert_file")
 	l.bindEnv("database.ssl.dev_opt_down")
+	l.bindEnv("database.ssl.proxy_exception")
 	l.bindEnv("database.pool.max_connections")
 	l.bindEnv("database.pool.max_idle_connections")
 	l.bindEnv("database.pool.conn_max_lifetime")

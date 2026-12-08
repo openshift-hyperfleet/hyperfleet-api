@@ -196,9 +196,13 @@ spec:
           name: {{ include "hyperfleet-api.fullname" . }}-config
           {{- end }}
 
-      {{- if .Values.database.external.enabled }}
+      {{- if and .Values.database.external.enabled (eq .Values.config.database.ssl.mode "verify-full") }}
       # ADR-0033: the external connection Secret must carry the CA bundle
-      # as its ca.crt key; without it the API fails closed at startup.
+      # as its ca.crt key. Mounted only for the floor mode: other modes
+      # (proxy exception, dev) do not consume a CA, and mounting for them
+      # would block pods whose Secret legitimately has no ca.crt. With
+      # verify-full and a Secret missing the key, the kubelet cannot set
+      # up the volume and the pod stays in ContainerCreating.
       - name: db-ca
         secret:
           secretName: {{ .Values.database.external.secretName }}

@@ -240,16 +240,28 @@ database:
     secretName: my-db-secret  # must contain db.host, db.port, db.name, db.user, db.password
 ```
 
-### 3.4 ConfigMap: SSL mode must be "disable"
+### 3.4 ConfigMap: SSL mode must be "disable" with the proxy exception
 
 ```yaml
-# config.yaml mounted at /config/config.yaml
 database:
   ssl:
-    mode: disable   # required — proxy handles TLS, not PostgreSQL
+    mode: disable          # required — proxy handles TLS, not PostgreSQL
+    proxy_exception: true  # ADR-0033's proxy-terminated TLS departure
 ```
 
-> If `ssl.mode` is absent from the config, it defaults to `"disable"`.
+`proxy_exception: true` acknowledges ADR-0033's proxy-terminated TLS
+departure: the app connects in plaintext to the same-pod proxy, which
+verifies PostgreSQL. It is valid only with `mode: disable` and a loopback
+or Unix-socket `db.host` (this setup uses `127.0.0.1`) — the API fails
+closed otherwise, so the unverified hop cannot silently leave the pod.
+
+> **Upgrading from before HYPERFLEET-1902:** this deployment breaks at
+> startup on upgrade until `proxy_exception: true` is added to
+> `database.ssl` — previously `mode: disable` alone was accepted, and it
+> no longer is. The failure is immediate and names the fix.
+
+> If `ssl.mode` is absent from the config, the API fails at startup: an
+> unset sslmode is an error, not a fallback.
 
 ---
 

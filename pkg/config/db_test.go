@@ -778,3 +778,80 @@ func TestDatabaseConfigValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestIsLoopbackOrSocket(t *testing.T) {
+	tests := []struct {
+		name     string
+		host     string
+		expected bool
+	}{
+		{name: "IPv4 loopback", host: "127.0.0.1", expected: true},
+		{name: "IPv4 loopback any octet", host: "127.8.8.4", expected: true},
+		{name: "IPv6 loopback", host: "::1", expected: true},
+		{name: "unix socket path", host: "/cloudsql/project/region/instance", expected: true},
+		{name: "cluster DNS name", host: "my-postgresql.default.svc", expected: false},
+		{name: "pod IP", host: "10.0.1.5", expected: false},
+		{name: "localhost name not accepted", host: "localhost", expected: false},
+		{name: "empty", host: "", expected: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, isLoopbackOrSocket(tt.host))
+		})
+	}
+}
+
+func TestDatabaseConfigValidateProxyException(t *testing.T) {
+	tests := []struct {
+		name        string
+		host        string
+		expectMsg   string
+		proxyExcept bool
+		expectError bool
+	}{
+		{
+			name:        "proxy exception with loopback host passes",
+			host:        "127.0.0.1",
+			proxyExcept: true,
+		},
+		{
+			name:        "proxy exception with unix socket passes",
+			host:        "/cloudsql/proj/region/inst",
+			proxyExcept: true,
+		},
+		{
+			name:        "proxy exception with non-loopback host fails",
+			host:        "10.0.1.5",
+			proxyExcept: true,
+			expectError: true,
+			expectMsg:   "requires the unverified hop to stay in the pod",
+		},
+		{
+			name:        "proxy exception with localhost name fails",
+			host:        "localhost",
+			proxyExcept: true,
+			expectError: true,
+			expectMsg:   "requires the unverified hop to stay in the pod",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := &DatabaseConfig{
+				Host: tt.host,
+				SSL: SSLConfig{
+					Mode:           "disable",
+					ProxyException: tt.proxyExcept,
+				},
+			}
+			err := config.Validate()
+			if tt.expectError {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.expectMsg)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}

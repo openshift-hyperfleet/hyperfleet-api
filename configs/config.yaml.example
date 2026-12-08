@@ -52,9 +52,18 @@ database:
   debug: false                      # Enable database debug logging
 
   ssl:
-    mode: verify-full               # SSL mode — ADR-0033 floor is verify-full; disable is dev-only
-    root_cert_file: ""              # CA bundle path (required with verify-full; from the connection Secret's ca.crt)
-    dev_opt_down: false             # Dev-only escape hatch (kind, testcontainers); never set in production
+    # Local development (the workflow this example is copied for, per
+    # docs/development.md): the containerized PostgreSQL from `make db/setup`
+    # serves no TLS, so acknowledge ADR-0033's dev opt-down.
+    mode: disable
+    dev_opt_down: true
+    # Production (ADR-0033's floor): verify the server's certificate chain
+    # and hostname against the CA bundle — from the connection Secret's
+    # ca.crt key on Kubernetes, or a local file when running the binary
+    # against a TLS-enabled PostgreSQL.
+    # mode: verify-full
+    # root_cert_file: /etc/hyperfleet/db-ca/ca.crt
+    # dev_opt_down: false
 
   pool:
     max_connections: 50             # Maximum open connections

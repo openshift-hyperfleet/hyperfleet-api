@@ -341,14 +341,35 @@
                 "dev_opt_down": {
                   "type": "boolean",
                   "description": "Dev-only departure from ADR-0033's transport floor (kind's embedded PostgreSQL, testcontainers); never set in production"
+                },
+                "proxy_exception": {
+                  "type": "boolean",
+                  "description": "ADR-0033's proxy-terminated TLS departure: plaintext to a same-pod proxy on a loopback or Unix-socket host; the proxy verifies PostgreSQL"
                 }
               },
               "if": {
-                "properties": {
-                  "dev_opt_down": {
-                    "const": true
+                "anyOf": [
+                  {
+                    "properties": {
+                      "dev_opt_down": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "dev_opt_down"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "proxy_exception": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "proxy_exception"
+                    ]
                   }
-                }
+                ]
               },
               "then": {
                 "properties": {
@@ -356,7 +377,7 @@
                     "const": "disable"
                   }
                 },
-                "description": "ADR-0033: the dev opt-down only sanctions sslmode=disable"
+                "description": "ADR-0033: both departures only sanction sslmode=disable"
               }
             },
             "pool": {
