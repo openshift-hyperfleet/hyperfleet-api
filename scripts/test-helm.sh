@@ -216,6 +216,15 @@ OUTPUT=$(render \
 assert_contains "$OUTPUT" 'must not set HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN' "expected the extraEnv override to fail the render"
 pass "ExtraEnv database SSL override refused"
 
+run_test "extraEnv cannot override the database SSL settings with existingConfigMap"
+OUTPUT=$(render \
+  --set config.existingConfigMap=my-external-config \
+  --set config.existingConfigMapTLSEnabled=false \
+  --set-json 'extraEnv=[{"name":"HYPERFLEET_DATABASE_SSL_MODE","value":"disable"}]' 2>&1 || true)
+assert_contains "$OUTPUT" 'must not set HYPERFLEET_DATABASE_SSL_MODE' "expected the extraEnv override to fail the render with existingConfigMap"
+pass "ExtraEnv database SSL override refused with existingConfigMap"
+
+
 
 
 run_test "template with autoscaling"

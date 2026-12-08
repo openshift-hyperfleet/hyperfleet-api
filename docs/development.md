@@ -113,7 +113,11 @@ export HYPERFLEET_DATABASE_SSL_ROOT_CERT_FILE=/path/to/ca.crt   # the server's C
 > (flags outrank env vars). With an external database, run the binary
 > directly — `./bin/hyperfleet-api migrate` then `./bin/hyperfleet-api
 > serve` — so the exported host and `verify-full` settings are what the
-> API sees.
+> API sees. Note the API also validates JWT at startup: the example config
+> ships `jwt.enabled: true` with placeholder issuer values, so fill in a
+> real `issuer_url` (and JWKS source) before serving, or disable JWT for
+> local runs with `HYPERFLEET_SERVER_JWT_ENABLED=false` — the same thing
+> `make run-no-auth` sets.
 
 ## Running the Service
 

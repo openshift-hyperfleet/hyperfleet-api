@@ -132,7 +132,7 @@ PostgreSQL database connection settings.
 | `database.username_file` | string | `""` | Path to a file containing the database username (overrides `database.username` when set) |
 | `database.password` | string | `""` | Database password (**use env var with secretKeyRef for Kubernetes**) |
 | `database.password_file` | string | `""` | Path to a file containing the database password (overrides `database.password` when set) |
-| `database.ssl.mode` | string | *(none — required)* | SSL mode (ADR-0033): `verify-full` (the floor, requires `root_cert_file`) or `disable` (only with `dev_opt_down` or `proxy_exception`); `require` and `verify-ca` are always rejected |
+| `database.ssl.mode` | string | *(none — required)* | SSL mode (ADR-0033): `verify-full` (the floor, requires `root_cert_file` and a TCP hostname or IP `database.host`) or `disable` (only with `dev_opt_down` or `proxy_exception`); `require` and `verify-ca` are always rejected |
 | `database.ssl.root_cert_file` | string | `""` | Root CA certificate for SSL verification (required with `verify-full`) |
 | `database.ssl.dev_opt_down` | bool | `false` | Dev-only departure from ADR-0033's floor: acknowledges `sslmode=disable` for ephemeral local development (kind's embedded PostgreSQL, testcontainers); never in production |
 | `database.ssl.proxy_exception` | bool | `false` | ADR-0033's proxy-terminated TLS departure: plaintext to a same-pod proxy on a loopback IP or Unix-socket host; the proxy verifies PostgreSQL |
@@ -614,7 +614,7 @@ The application performs comprehensive validation at startup.
 - `database.name`: required
 - `database.username`: required
 - `database.password`: required
-- `database.ssl.mode`: required (no default — an unset mode is a startup error, per ADR-0033). `verify-full` is the floor and requires `database.ssl.root_cert_file`; `disable` is accepted only with `database.ssl.dev_opt_down` (dev-only) or `database.ssl.proxy_exception` (confined to a loopback IP or Unix-socket host); `require` and `verify-ca` are always rejected
+- `database.ssl.mode`: required (no default — an unset mode is a startup error, per ADR-0033). `verify-full` is the floor and requires `database.ssl.root_cert_file` and a TCP hostname or IP `database.host` (Unix-socket paths are rejected — PostgreSQL offers no TLS on a socket); `disable` is accepted only with `database.ssl.dev_opt_down` (dev-only) or `database.ssl.proxy_exception` (confined to a loopback IP or Unix-socket host); `require` and `verify-ca` are always rejected
 
 **Logging**:
 

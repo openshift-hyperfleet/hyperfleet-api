@@ -187,9 +187,8 @@ func isLoopbackOrSocket(host string) bool {
 func (c *DatabaseConfig) Validate() error {
 	switch c.SSL.Mode {
 	case sslModeVerifyFull:
-		// A Unix-socket host cannot satisfy hostname verification: the
-		// check would compare the certificate's SANs against a filesystem
-		// path. Sockets belong to the proxy exception below.
+		// PostgreSQL offers no TLS on a Unix-domain socket, so there is
+		// nothing to verify: sockets belong to the proxy exception below.
 		if strings.HasPrefix(c.Host, "/") {
 			return fmt.Errorf(
 				"database.ssl.mode=%s requires a TCP hostname or IP: Unix-socket"+
