@@ -263,6 +263,10 @@ closed otherwise, so the unverified hop cannot silently leave the pod.
 > startup on upgrade until `config.database.ssl.proxy_exception: true` is
 > added to the chart values — previously `mode: disable` alone was
 > accepted, and it no longer is. The failure is immediate and names the fix.
+> With `config.existingConfigMap`, chart values do not modify the
+> ConfigMap: update the ConfigMap's own `database.ssl` block instead, and
+> keep the chart's `config.database.ssl.mode` aligned with it so the CA
+> mounting decision stays correct.
 
 > If `ssl.mode` is absent from the config, the API fails at startup: an
 > unset sslmode is an error, not a fallback.

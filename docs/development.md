@@ -107,6 +107,14 @@ export HYPERFLEET_DATABASE_SSL_MODE=verify-full   # ADR-0033 floor for remote da
 export HYPERFLEET_DATABASE_SSL_ROOT_CERT_FILE=/path/to/ca.crt   # the server's CA bundle
 ```
 
+> **Do not use `make run` / `make run-no-auth` / `make db/migrate` with an
+> external database:** those targets pass `--db-host localhost` and
+> `--db-ssl-mode disable` flags, which override the environment above
+> (flags outrank env vars). With an external database, run the binary
+> directly — `./bin/hyperfleet-api migrate` then `./bin/hyperfleet-api
+> serve` — so the exported host and `verify-full` settings are what the
+> API sees.
+
 ## Running the Service
 
 ### Local Development (No Authentication)

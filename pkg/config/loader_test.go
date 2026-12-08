@@ -461,6 +461,10 @@ func TestConfigLoader_RejectsPlaintextWithoutDeparture(t *testing.T) {
 	SetMinimalTestEnv(t)
 	t.Setenv("HYPERFLEET_DATABASE_SSL_MODE", "disable")
 	t.Setenv("HYPERFLEET_DATABASE_SSL_ROOT_CERT_FILE", "")
+	// Hermetic: an ambient DEV_OPT_DOWN/PROXY_EXCEPTION (e.g. exported by the
+	// Makefile's dev targets) must not flip this into a pass case.
+	t.Setenv("HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN", "false")
+	t.Setenv("HYPERFLEET_DATABASE_SSL_PROXY_EXCEPTION", "false")
 
 	_, err := NewConfigLoader().Load(context.Background(), &cobra.Command{})
 

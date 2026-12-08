@@ -187,6 +187,16 @@ func isLoopbackOrSocket(host string) bool {
 func (c *DatabaseConfig) Validate() error {
 	switch c.SSL.Mode {
 	case sslModeVerifyFull:
+		// A Unix-socket host cannot satisfy hostname verification: the
+		// check would compare the certificate's SANs against a filesystem
+		// path. Sockets belong to the proxy exception below.
+		if strings.HasPrefix(c.Host, "/") {
+			return fmt.Errorf(
+				"database.ssl.mode=%s requires a TCP hostname or IP: Unix-socket"+
+					" paths are valid only with %s and the proxy exception"+
+					" (database.ssl.proxy_exception)",
+				sslModeVerifyFull, sslModeDisable)
+		}
 		if c.SSL.RootCertFile == "" {
 			return fmt.Errorf(
 				"database.ssl.root_cert_file is required with sslmode=%s (ADR-0033):"+

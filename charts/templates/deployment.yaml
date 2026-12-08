@@ -1,4 +1,5 @@
 {{- include "hyperfleet-api.validateValues" . }}
+{{- include "hyperfleet-api.validateDatabaseSSLExtraEnv" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

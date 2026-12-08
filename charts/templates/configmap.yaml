@@ -116,14 +116,6 @@ data:
         root_cert_file: ""
         dev_opt_down: true
       {{- else }}
-      {{- range .Values.extraEnv }}
-      {{- if eq .name "HYPERFLEET_DATABASE_SSL_MODE" }}
-      {{- fail "extraEnv must not set HYPERFLEET_DATABASE_SSL_MODE -- use config.database.ssl.mode, so the chart can enforce ADR-0033's transport floor and mount the matching CA" }}
-      {{- end }}
-      {{- if eq .name "HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN" }}
-      {{- fail "extraEnv must not set HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN -- use config.database.ssl.dev_opt_down, so the chart can enforce its dev-only scoping (ADR-0033)" }}
-      {{- end }}
-      {{- end }}
       {{- if .Values.config.database.ssl.dev_opt_down }}
       {{- fail "config.database.ssl.dev_opt_down is dev-only (ADR-0033) and only valid with the built-in PostgreSQL; the production departure is proxy_exception" }}
       {{- end }}

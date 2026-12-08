@@ -45,11 +45,14 @@ validates its effective settings at startup and refuses to start otherwise
 - **No database mode** (`database.postgresql.enabled=false` and
   `database.external.enabled=false`, e.g. a proxy in `nativeSidecars`): the
   API still connects to `config.database.host` (`localhost` when unset) and
-  validates `config.database.ssl` at startup, but the chart mounts no CA.
-  For a same-pod proxy, set `proxy_exception=true`, `mode: disable` and a
-  loopback IP host such as `127.0.0.1` (`localhost` is rejected); for
-  `verify-full`, supply the CA via `extraVolumes`/`extraVolumeMounts`.
-  `dev_opt_down` is refused in this mode, as on the external path.
+  validates `config.database.ssl` at startup, but the chart mounts no CA —
+  and it does not create the `db-migrate` init container in this mode, so
+  migrations must be run separately against the database behind the proxy
+  before the API starts. For a same-pod proxy, set `proxy_exception=true`,
+  `mode: disable` and a loopback IP host such as `127.0.0.1` (`localhost`
+  is rejected); for `verify-full`, supply the CA via
+  `extraVolumes`/`extraVolumeMounts`. `dev_opt_down` is refused in this
+  mode, as on the external path.
 - **Proxy-terminated TLS** (ADR-0033's production departure): a deployment
   may connect in plaintext to a same-pod proxy (e.g. the Cloud SQL Auth
   Proxy on `127.0.0.1`) that verifies PostgreSQL. Acknowledge it with

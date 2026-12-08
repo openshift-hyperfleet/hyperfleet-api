@@ -186,3 +186,22 @@ ca.crt (proxy exception, dev). The built-in PostgreSQL serves no TLS
   readOnly: true
 {{- end }}
 {{- end }}
+
+{{/*
+Reject extraEnv overrides of the database SSL settings (ADR-0033). Included
+unconditionally from the Deployment template, so the rejection also applies
+when config.existingConfigMap is set — the ConfigMap template does not render
+for those users. Same rationale as the HYPERFLEET_SERVER_TLS_ENABLED check in
+hyperfleet-api.tlsEnabled: env vars override chart-rendered config at runtime,
+which would bypass the transport floor or the dev opt-down's scoping.
+*/}}
+{{- define "hyperfleet-api.validateDatabaseSSLExtraEnv" -}}
+{{- range .Values.extraEnv }}
+{{- if eq .name "HYPERFLEET_DATABASE_SSL_MODE" }}
+{{- fail "extraEnv must not set HYPERFLEET_DATABASE_SSL_MODE -- use config.database.ssl.mode, so the chart can enforce ADR-0033's transport floor and mount the matching CA" }}
+{{- end }}
+{{- if eq .name "HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN" }}
+{{- fail "extraEnv must not set HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN -- use config.database.ssl.dev_opt_down, so the chart can enforce its dev-only scoping (ADR-0033)" }}
+{{- end }}
+{{- end }}
+{{- end }}

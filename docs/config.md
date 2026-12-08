@@ -564,6 +564,9 @@ server:
 
 database:
   password: devpassword
+  ssl:
+    mode: disable          # local plaintext database
+    dev_opt_down: true     # ADR-0033 dev opt-down — see the ssl table above
 ```
 
 ### Enable TLS

@@ -855,3 +855,18 @@ func TestDatabaseConfigValidateProxyException(t *testing.T) {
 		})
 	}
 }
+
+func TestDatabaseConfigValidateVerifyFullRejectsSocket(t *testing.T) {
+	config := &DatabaseConfig{
+		Host: "/cloudsql/project/region/instance",
+		SSL:  SSLConfig{Mode: "verify-full", RootCertFile: "/etc/hyperfleet/db-ca/ca.crt"},
+	}
+	err := config.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requires a TCP hostname or IP")
+
+	// The same socket host remains valid on the disable path.
+	config.SSL.Mode = "disable"
+	config.SSL.ProxyException = true
+	require.NoError(t, config.Validate())
+}
