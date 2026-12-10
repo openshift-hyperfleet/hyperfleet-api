@@ -168,18 +168,15 @@ func isLoopbackOrSocket(host string) bool {
 	return strings.HasPrefix(host, "/")
 }
 
-// Validate enforces ADR-0033's transport-security floor: a direct
-// PostgreSQL connection must verify the server's identity —
-// sslmode=verify-full against a trusted CA bundle — or carry one of the
-// record's two departures: the dev opt-down (explicitly acknowledged via
-// database.ssl.dev_opt_down) or the proxy-terminated TLS exception
-// (database.ssl.proxy_exception, confined to a loopback or Unix-socket host
-// so the unverified hop cannot leave the pod). What the proxy exception
-// cannot check here — the proxy verifying PostgreSQL, and the deployment
-// documenting the boundary — stays the deployment's responsibility. Modes
-// weaker than the floor — require and verify-ca — are never acceptable:
-// require encrypts without authenticating the server, verify-ca skips the
-// hostname check.
+// Validate enforces ADR-0033's transport-security floor as a flat mode
+// dispatch: verify-full (the floor, checked by validateVerifyFull) or
+// disable (whose two sanctioned departures — the dev opt-down and the
+// proxy-terminated TLS exception — are checked by
+// validateDisableDeparture). What the proxy exception cannot check here —
+// the proxy verifying PostgreSQL, and the deployment documenting the
+// boundary — stays the deployment's responsibility. Modes weaker than the
+// floor — require and verify-ca — are never acceptable: require encrypts
+// without authenticating the server, verify-ca skips the hostname check.
 //
 // Validation runs on the effective settings at config load, before any
 // connection opens: serve and migrate share this path, so the runtime and
@@ -187,42 +184,9 @@ func isLoopbackOrSocket(host string) bool {
 func (c *DatabaseConfig) Validate() error {
 	switch c.SSL.Mode {
 	case sslModeVerifyFull:
-		// PostgreSQL offers no TLS on a Unix-domain socket, so there is
-		// nothing to verify: sockets belong to the proxy exception below.
-		if strings.HasPrefix(c.Host, "/") {
-			return fmt.Errorf(
-				"database.ssl.mode=%s requires a TCP hostname or IP: Unix-socket"+
-					" paths are valid only with %s and the proxy exception"+
-					" (database.ssl.proxy_exception)",
-				sslModeVerifyFull, sslModeDisable)
-		}
-		if c.SSL.RootCertFile == "" {
-			return fmt.Errorf(
-				"database.ssl.root_cert_file is required with sslmode=%s (ADR-0033):"+
-					" the CA bundle comes from the connection Secret's ca.crt key",
-				sslModeVerifyFull)
-		}
-		return nil
+		return c.validateVerifyFull()
 	case sslModeDisable:
-		switch {
-		case c.SSL.DevOptDown:
-			return nil
-		case c.SSL.ProxyException && isLoopbackOrSocket(c.Host):
-			return nil
-		case c.SSL.ProxyException:
-			return fmt.Errorf(
-				"database.ssl.proxy_exception requires the unverified hop to stay in"+
-					" the pod: database.host must be a loopback IP or a Unix socket path,"+
-					" got %q (ADR-0033 confinement)", c.Host)
-		default:
-			return fmt.Errorf(
-				"database.ssl.mode=%s does not meet ADR-0033's transport floor"+
-					" (%s with a trusted CA bundle); set database.ssl.dev_opt_down=true"+
-					" only for ephemeral local development (kind's embedded PostgreSQL,"+
-					" testcontainers), or database.ssl.proxy_exception=true with a"+
-					" loopback/Unix-socket host for a same-pod proxy",
-				sslModeDisable, sslModeVerifyFull)
-		}
+		return c.validateDisableDeparture()
 	case sslModeRequire, sslModeVerifyCA:
 		return fmt.Errorf(
 			"database.ssl.mode=%s is weaker than ADR-0033's floor (%s): require"+
@@ -233,6 +197,54 @@ func (c *DatabaseConfig) Validate() error {
 		return fmt.Errorf("database.ssl.mode is required (ADR-0033 floor: %s)", sslModeVerifyFull)
 	default:
 		return fmt.Errorf("database.ssl.mode=%q is not a supported sslmode", c.SSL.Mode)
+	}
+}
+
+// validateVerifyFull enforces the floor mode's own requirements: a TCP
+// destination (PostgreSQL offers no TLS on a Unix-domain socket, so there
+// is nothing to verify — sockets belong to the proxy exception) and a CA
+// bundle to verify against.
+func (c *DatabaseConfig) validateVerifyFull() error {
+	if strings.HasPrefix(c.Host, "/") {
+		return fmt.Errorf(
+			"database.ssl.mode=%s requires a TCP hostname or IP: Unix-socket"+
+				" paths are valid only with %s and the proxy exception"+
+				" (database.ssl.proxy_exception)",
+			sslModeVerifyFull, sslModeDisable)
+	}
+	if c.SSL.RootCertFile == "" {
+		return fmt.Errorf(
+			"database.ssl.root_cert_file is required with sslmode=%s (ADR-0033):"+
+				" the CA bundle comes from the connection Secret's ca.crt key",
+			sslModeVerifyFull)
+	}
+	return nil
+}
+
+// validateDisableDeparture enforces the two departures ADR-0033 sanctions
+// for sslmode=disable: the dev opt-down (explicitly acknowledged, ephemeral
+// local development only) and the proxy-terminated TLS exception (confined
+// to a loopback IP or Unix-socket host so the unverified hop cannot leave
+// the pod). Anything else under disable fails closed against the floor.
+func (c *DatabaseConfig) validateDisableDeparture() error {
+	switch {
+	case c.SSL.DevOptDown:
+		return nil
+	case c.SSL.ProxyException && isLoopbackOrSocket(c.Host):
+		return nil
+	case c.SSL.ProxyException:
+		return fmt.Errorf(
+			"database.ssl.proxy_exception requires the unverified hop to stay in"+
+				" the pod: database.host must be a loopback IP or a Unix socket path,"+
+				" got %q (ADR-0033 confinement)", c.Host)
+	default:
+		return fmt.Errorf(
+			"database.ssl.mode=%s does not meet ADR-0033's transport floor"+
+				" (%s with a trusted CA bundle); set database.ssl.dev_opt_down=true"+
+				" only for ephemeral local development (kind's embedded PostgreSQL,"+
+				" testcontainers), or database.ssl.proxy_exception=true with a"+
+				" loopback/Unix-socket host for a same-pod proxy",
+			sslModeDisable, sslModeVerifyFull)
 	}
 }
 
