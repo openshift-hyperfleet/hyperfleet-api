@@ -3,7 +3,10 @@ database:
   username: test
   password: test
   ssl:
+    # Testcontainers runs plaintext PostgreSQL: the ADR-0033 dev opt-down
+    # acknowledges the departure from the transport floor.
     mode: disable
+    dev_opt_down: true
 
 server:
   jwt:

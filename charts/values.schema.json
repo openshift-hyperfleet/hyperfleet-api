@@ -337,7 +337,47 @@
                 "root_cert_file": {
                   "type": "string",
                   "description": "Path to the CA certificate for SSL verification"
+                },
+                "dev_opt_down": {
+                  "type": "boolean",
+                  "description": "Dev-only departure from ADR-0033's transport floor (kind's embedded PostgreSQL, testcontainers); never set in production"
+                },
+                "proxy_exception": {
+                  "type": "boolean",
+                  "description": "ADR-0033's proxy-terminated TLS departure: plaintext to a same-pod proxy on a loopback or Unix-socket host; the proxy verifies PostgreSQL"
                 }
+              },
+              "if": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "dev_opt_down": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "dev_opt_down"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "proxy_exception": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "proxy_exception"
+                    ]
+                  }
+                ]
+              },
+              "then": {
+                "properties": {
+                  "mode": {
+                    "const": "disable"
+                  }
+                },
+                "description": "ADR-0033: both departures only sanction sslmode=disable"
               }
             },
             "pool": {
@@ -828,7 +868,7 @@
             },
             "secretName": {
               "type": "string",
-              "description": "Name of an existing Secret containing db.host, db.port, db.name, db.user, db.password keys"
+              "description": "Name of an existing Secret containing db.host, db.port, db.name, db.user, db.password, and ca.crt keys (ca.crt is the CA bundle ADR-0033 requires)"
             }
           }
         },

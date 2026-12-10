@@ -24,6 +24,67 @@ helm install {{ template "chart.name" . }} oci://REGISTRY/{{ template "chart.nam
 | **Built-in PostgreSQL** | Development / testing | `database.postgresql.enabled=true` (default) |
 | **External database** | Production | `database.external.enabled=true`, `database.external.secretName=<secret>` |
 
+## Transport Security (ADR-0033)
+
+Every direct PostgreSQL connection must verify the server: `sslmode=verify-full`
+against the CA bundle carried in the connection Secret's `ca.crt` key. The API
+validates its effective settings at startup and refuses to start otherwise
+(`require` and `verify-ca` are weaker than the floor and never accepted).
+
+- **External database**: the Secret must include `ca.crt` alongside the
+  connection keys; the chart mounts it at `config.database.ssl.root_cert_file`
+  and defaults to `verify-full`. The mount applies only at the floor mode —
+  deployments not using `verify-full` (proxy exception, dev) mount nothing
+  and need no `ca.crt`. With `verify-full` and a Secret missing the key, the
+  pod never reaches the API's own check: the kubelet cannot set up the
+  volume, and the pod stays in `ContainerCreating` with an event naming the
+  missing key. `root_cert_file` must stay at the chart's mounted path
+  (`/etc/hyperfleet/db-ca/ca.crt`) — the chart mounts the Secret's key there
+  and nowhere else, and the render fails on any other value with
+  `verify-full`.
+- **No database mode** (`database.postgresql.enabled=false` and
+  `database.external.enabled=false`): the chart wires nothing — no
+  `HYPERFLEET_DATABASE_*` env (no Secret to inject from) and no
+  username/password in the generated ConfigMap (credentials never live
+  there), so `database.username` must arrive via `extraEnv`
+  (`secretKeyRef`) or an `existingConfigMap`, or the API fails startup
+  validation before any connection. The chart also mounts no CA and
+  creates no `db-migrate` init container, so migrations must run
+  separately. For a same-pod proxy, prefer the external path with
+  `db.host: 127.0.0.1` — see the proxy-terminated TLS bullet below and
+  `docs/cloudsql-proxy-setup.md`: it wires credentials and `db-migrate`
+  while keeping the proxy exception. Staying in this mode: for a same-pod
+  proxy, set `proxy_exception=true`, `mode: disable` and a loopback IP
+  host (`localhost` is rejected); for `verify-full`, supply the CA via
+  `extraVolumes`/`extraVolumeMounts` at exactly
+  `/etc/hyperfleet/db-ca/ca.crt` — the render rejects any other
+  `root_cert_file` with `verify-full`.
+- **Proxy-terminated TLS** (ADR-0033's production departure): a deployment
+  may connect in plaintext to a same-pod proxy (e.g. the Cloud SQL Auth
+  Proxy on `127.0.0.1`) that verifies PostgreSQL. Acknowledge it with
+  `config.database.ssl.proxy_exception=true` — valid only with
+  `sslmode=disable` and a loopback or Unix-socket `db.host`; the API fails
+  closed on anything else, since the unverified hop must not leave the pod.
+  The proxy must run under `nativeSidecars`, not `sidecars`: the
+  `db-migrate` init container starts before regular sidecars, so a proxy
+  placed in `sidecars` leaves it unable to connect and the pod stuck in
+  init — that pattern has no valid TLS setting.
+  The proxy verifying its own connection to PostgreSQL, and documenting the
+  boundary, remain the deployment's responsibility (see
+  `docs/cloudsql-proxy-setup.md`).
+- **Built-in PostgreSQL**: serves no TLS today, so the chart renders
+  ADR-0033's dev opt-down (`sslmode=disable` with `database.ssl.dev_opt_down=true`)
+  for it — valid for ephemeral local development only. HYPERFLEET-1886 will
+  issue the embedded PostgreSQL's certificate and remove the opt-down.
+
+**CA rotation and trust reload**: the API reads the CA bundle from the mounted
+Secret at connection setup and does not live-reload it — a pod restart picks up
+an updated `ca.crt`. Rotation is the instance owner's action, ordered so no
+coordination window is needed: add the new CA to the Secret's `ca.crt` (the
+bundle may hold more than one CA), restart the API pods, and only then switch
+the server certificate. A certificate switched before the bundle is updated
+fails closed.
+
 {{ template "chart.maintainersSection" . }}
 
 {{ template "chart.requirementsSection" . }}

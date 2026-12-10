@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"regexp"
 	"strconv"
@@ -25,8 +26,11 @@ var simpleDSNValuePattern = regexp.MustCompile(`^[a-zA-Z0-9.-]+$`)
 // DatabaseConfig holds database connection configuration
 // Follows HyperFleet Configuration Standard
 type DatabaseConfig struct {
-	Dialect      string     `mapstructure:"dialect" json:"dialect" validate:"required,oneof=postgres"`
-	Host         string     `mapstructure:"host" json:"host" validate:"required,hostname|ip"`
+	Dialect string `mapstructure:"dialect" json:"dialect" validate:"required,oneof=postgres"`
+	// Host accepts a hostname, an IP, or an absolute Unix socket path
+	// (ADR-0033's proxy confinement accepts sockets, e.g.
+	// /cloudsql/project/region/instance behind a same-pod proxy).
+	Host         string     `mapstructure:"host" json:"host" validate:"required,hostname|ip|startswith=/"`
 	HostFile     string     `mapstructure:"host_file" json:"host_file"`
 	Name         string     `mapstructure:"name" json:"name" validate:"required"`
 	NameFile     string     `mapstructure:"name_file" json:"name_file"`
@@ -45,6 +49,21 @@ type DatabaseConfig struct {
 type SSLConfig struct {
 	Mode         string `mapstructure:"mode" json:"mode" validate:"required,oneof=disable require verify-ca verify-full"`
 	RootCertFile string `mapstructure:"root_cert_file" json:"root_cert_file"`
+	// DevOptDown acknowledges a departure from ADR-0033's transport floor.
+	// It exists for ephemeral local development only (kind's embedded
+	// PostgreSQL, testcontainers) and permits sslmode=disable; production
+	// deployments must not set it — the production departure is
+	// ProxyException below.
+	DevOptDown bool `mapstructure:"dev_opt_down" json:"dev_opt_down"`
+	// ProxyException acknowledges ADR-0033's proxy-terminated TLS
+	// departure: the application connects in plaintext to a same-pod proxy
+	// (e.g. the Cloud SQL Auth Proxy on loopback), and that proxy verifies
+	// PostgreSQL. It is valid only with sslmode=disable and only when the
+	// configured host is verifiably confined to the pod — a loopback IP or
+	// a Unix socket path. What the code cannot check (the proxy verifying
+	// its own connection to PostgreSQL, and the deployment documenting the
+	// boundary) remains the deployment's responsibility.
+	ProxyException bool `mapstructure:"proxy_exception" json:"proxy_exception"`
 }
 
 // PoolConfig holds connection pool configuration
@@ -137,6 +156,98 @@ func (c *DatabaseConfig) ResolveFileOverrides() error {
 	return nil
 }
 
+// isLoopbackOrSocket reports whether the host confines a connection to the
+// pod: a loopback IP address (any 127.0.0.0/8 or ::1) or a Unix socket path
+// (PostgreSQL DSN hosts starting with '/'). "localhost" is deliberately not
+// accepted: it is a name resolved at connect time, so the code cannot verify
+// where it points.
+func isLoopbackOrSocket(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return strings.HasPrefix(host, "/")
+}
+
+// Validate enforces ADR-0033's transport-security floor as a flat mode
+// dispatch: verify-full (the floor, checked by validateVerifyFull) or
+// disable (whose two sanctioned departures — the dev opt-down and the
+// proxy-terminated TLS exception — are checked by
+// validateDisableDeparture). What the proxy exception cannot check here —
+// the proxy verifying PostgreSQL, and the deployment documenting the
+// boundary — stays the deployment's responsibility. Modes weaker than the
+// floor — require and verify-ca — are never acceptable: require encrypts
+// without authenticating the server, verify-ca skips the hostname check.
+//
+// Validation runs on the effective settings at config load, before any
+// connection opens: serve and migrate share this path, so the runtime and
+// the migration connections both fail closed.
+func (c *DatabaseConfig) Validate() error {
+	switch c.SSL.Mode {
+	case sslModeVerifyFull:
+		return c.validateVerifyFull()
+	case sslModeDisable:
+		return c.validateDisableDeparture()
+	case sslModeRequire, sslModeVerifyCA:
+		return fmt.Errorf(
+			"database.ssl.mode=%s is weaker than ADR-0033's floor (%s): require"+
+				" encrypts without verifying the server, verify-ca skips the hostname check;"+
+				" use %s with database.ssl.root_cert_file",
+			c.SSL.Mode, sslModeVerifyFull, sslModeVerifyFull)
+	case "":
+		return fmt.Errorf("database.ssl.mode is required (ADR-0033 floor: %s)", sslModeVerifyFull)
+	default:
+		return fmt.Errorf("database.ssl.mode=%q is not a supported sslmode", c.SSL.Mode)
+	}
+}
+
+// validateVerifyFull enforces the floor mode's own requirements: a TCP
+// destination (PostgreSQL offers no TLS on a Unix-domain socket, so there
+// is nothing to verify — sockets belong to the proxy exception) and a CA
+// bundle to verify against.
+func (c *DatabaseConfig) validateVerifyFull() error {
+	if strings.HasPrefix(c.Host, "/") {
+		return fmt.Errorf(
+			"database.ssl.mode=%s requires a TCP hostname or IP: Unix-socket"+
+				" paths are valid only with %s and the proxy exception"+
+				" (database.ssl.proxy_exception)",
+			sslModeVerifyFull, sslModeDisable)
+	}
+	if c.SSL.RootCertFile == "" {
+		return fmt.Errorf(
+			"database.ssl.root_cert_file is required with sslmode=%s (ADR-0033):"+
+				" the CA bundle comes from the connection Secret's ca.crt key",
+			sslModeVerifyFull)
+	}
+	return nil
+}
+
+// validateDisableDeparture enforces the two departures ADR-0033 sanctions
+// for sslmode=disable: the dev opt-down (explicitly acknowledged, ephemeral
+// local development only) and the proxy-terminated TLS exception (confined
+// to a loopback IP or Unix-socket host so the unverified hop cannot leave
+// the pod). Anything else under disable fails closed against the floor.
+func (c *DatabaseConfig) validateDisableDeparture() error {
+	switch {
+	case c.SSL.DevOptDown:
+		return nil
+	case c.SSL.ProxyException && isLoopbackOrSocket(c.Host):
+		return nil
+	case c.SSL.ProxyException:
+		return fmt.Errorf(
+			"database.ssl.proxy_exception requires the unverified hop to stay in"+
+				" the pod: database.host must be a loopback IP or a Unix socket path,"+
+				" got %q (ADR-0033 confinement)", c.Host)
+	default:
+		return fmt.Errorf(
+			"database.ssl.mode=%s does not meet ADR-0033's transport floor"+
+				" (%s with a trusted CA bundle); set database.ssl.dev_opt_down=true"+
+				" only for ephemeral local development (kind's embedded PostgreSQL,"+
+				" testcontainers), or database.ssl.proxy_exception=true with a"+
+				" loopback/Unix-socket host for a same-pod proxy",
+			sslModeDisable, sslModeVerifyFull)
+	}
+}
+
 // NewDatabaseConfig returns default DatabaseConfig values
 // These defaults can be overridden by config file, env vars, or CLI flags
 // Includes defaults from HYPERFLEET-694 for connection pool management
@@ -152,7 +263,11 @@ func NewDatabaseConfig() *DatabaseConfig {
 		Password: "",
 		Debug:    false,
 		SSL: SSLConfig{
-			Mode:         "disable",
+			// No default mode: an unset sslmode must fail validation
+			// (ADR-0033 fail-closed) rather than silently default to
+			// plaintext. Supply it via the config file,
+			// HYPERFLEET_DATABASE_SSL_MODE, or the --db-ssl-mode flag.
+			Mode:         "",
 			RootCertFile: "",
 		},
 		Pool: PoolConfig{
@@ -206,14 +321,14 @@ func escapeDSNValue(value string) string {
 func (c *DatabaseConfig) ConnectionString(ssl bool) string {
 	var params []string
 
-	if ssl && c.SSL.Mode != disable {
+	if ssl && c.SSL.Mode != sslModeDisable {
 		params = append(params, fmt.Sprintf("sslmode=%s", c.SSL.Mode))
 
 		if c.SSL.RootCertFile != "" {
 			params = append(params, fmt.Sprintf("sslrootcert=%s", escapeDSNValue(c.SSL.RootCertFile)))
 		}
 	} else {
-		params = append(params, "sslmode=disable")
+		params = append(params, "sslmode="+sslModeDisable)
 	}
 
 	return fmt.Sprintf(
@@ -253,7 +368,14 @@ func (c *DatabaseConfig) LogSafeConnectionStringWithName(name string, ssl bool) 
 	return tempConfig.ConnectionString(ssl)
 }
 
-const disable = "disable"
+// PostgreSQL sslmode values, named so comparisons and error messages stay
+// consistent (ADR-0033's floor is sslModeVerifyFull).
+const (
+	sslModeDisable    = "disable"
+	sslModeRequire    = "require"
+	sslModeVerifyCA   = "verify-ca"
+	sslModeVerifyFull = "verify-full"
+)
 
 // SetLogLevel determines the GORM logger level based on database.debug flag and global logging level.
 // Priority: database.debug > global logging level > default

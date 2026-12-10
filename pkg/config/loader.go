@@ -184,6 +184,13 @@ func (l *ConfigLoader) validateConfig(config *ApplicationConfig) error {
 		if valErr := config.Server.JWT.Validate(); valErr != nil {
 			return fmt.Errorf("server JWT validation failed: %w", valErr)
 		}
+		// ADR-0033 transport floor: runs after ResolveFileOverrides so the
+		// effective sslmode and CA bundle are what gets checked; serve and
+		// migrate both load config through here, so the runtime and
+		// migration connections fail closed before opening.
+		if valErr := config.Database.Validate(); valErr != nil {
+			return fmt.Errorf("database config validation failed: %w", valErr)
+		}
 		// Cross-section rule: claims mode is meaningless without JWT validation —
 		// no token reaches the resolver and it silently falls back to forgeable headers.
 		if config.Server.Tenant.Enabled && config.Server.Tenant.ClaimsEnabled && !config.Server.JWT.Enabled {
@@ -353,6 +360,8 @@ func (l *ConfigLoader) bindAllEnvVars() {
 	l.bindEnv("database.debug")
 	l.bindEnv("database.ssl.mode")
 	l.bindEnv("database.ssl.root_cert_file")
+	l.bindEnv("database.ssl.dev_opt_down")
+	l.bindEnv("database.ssl.proxy_exception")
 	l.bindEnv("database.pool.max_connections")
 	l.bindEnv("database.pool.max_idle_connections")
 	l.bindEnv("database.pool.conn_max_lifetime")

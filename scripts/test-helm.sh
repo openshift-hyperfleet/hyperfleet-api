@@ -177,6 +177,56 @@ EXPECTED_DB_NAME_REFS=$'db-migrate=my-db-secret:db.name\nhyperfleet-api=my-db-se
 echo "$OUTPUT" | kubeconform_validate
 pass "External database config template"
 
+run_test "dev opt-down is refused on the external database path"
+OUTPUT=$(render \
+  --set database.postgresql.enabled=false \
+  --set database.external.enabled=true \
+  --set database.external.secretName=my-db-secret \
+  --set config.database.ssl.mode=disable \
+  --set config.database.ssl.dev_opt_down=true 2>&1 || true)
+assert_contains "$OUTPUT" 'dev_opt_down is dev-only' "expected the dev opt-down to fail the render on the external path"
+pass "Dev opt-down refused on external database path"
+
+run_test "external proxy-exception deployment mounts no CA volume"
+OUTPUT=$(render \
+  --set database.postgresql.enabled=false \
+  --set database.external.enabled=true \
+  --set database.external.secretName=my-db-secret \
+  --set config.database.ssl.mode=disable \
+  --set config.database.ssl.proxy_exception=true)
+echo "$OUTPUT" | grep -q "name: db-ca" && fail "expected no db-ca volume for a non-verify-full external deployment"
+echo "$OUTPUT" | kubeconform_validate
+pass "External proxy-exception deployment mounts no CA volume"
+
+run_test "custom root_cert_file is refused with verify-full"
+OUTPUT=$(render \
+  --set database.postgresql.enabled=false \
+  --set database.external.enabled=true \
+  --set database.external.secretName=my-db-secret \
+  --set config.database.ssl.root_cert_file=/custom/ca.crt 2>&1 || true)
+assert_contains "$OUTPUT" 'must be /etc/hyperfleet/db-ca/ca.crt' "expected the custom root_cert_file to fail the render"
+pass "Custom root_cert_file refused with verify-full"
+
+run_test "extraEnv cannot override the database SSL settings"
+OUTPUT=$(render \
+  --set database.postgresql.enabled=false \
+  --set database.external.enabled=true \
+  --set database.external.secretName=my-db-secret \
+  --set-json 'extraEnv=[{"name":"HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN","value":"true"}]' 2>&1 || true)
+assert_contains "$OUTPUT" 'must not set HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN' "expected the extraEnv override to fail the render"
+pass "ExtraEnv database SSL override refused"
+
+run_test "extraEnv cannot override the database SSL settings with existingConfigMap"
+OUTPUT=$(render \
+  --set config.existingConfigMap=my-external-config \
+  --set config.existingConfigMapTLSEnabled=false \
+  --set-json 'extraEnv=[{"name":"HYPERFLEET_DATABASE_SSL_MODE","value":"disable"}]' 2>&1 || true)
+assert_contains "$OUTPUT" 'must not set HYPERFLEET_DATABASE_SSL_MODE' "expected the extraEnv override to fail the render with existingConfigMap"
+pass "ExtraEnv database SSL override refused with existingConfigMap"
+
+
+
+
 run_test "template with autoscaling"
 render \
   --set autoscaling.enabled=true \

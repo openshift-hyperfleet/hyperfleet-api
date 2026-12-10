@@ -132,8 +132,10 @@ PostgreSQL database connection settings.
 | `database.username_file` | string | `""` | Path to a file containing the database username (overrides `database.username` when set) |
 | `database.password` | string | `""` | Database password (**use env var with secretKeyRef for Kubernetes**) |
 | `database.password_file` | string | `""` | Path to a file containing the database password (overrides `database.password` when set) |
-| `database.ssl.mode` | string | `disable` | SSL mode: `disable`, `require`, `verify-ca`, `verify-full` |
-| `database.ssl.root_cert_file` | string | `""` | Root CA certificate for SSL verification |
+| `database.ssl.mode` | string | *(none — required)* | SSL mode (ADR-0033): `verify-full` (the floor, requires `root_cert_file` and a TCP hostname or IP `database.host`) or `disable` (only with `dev_opt_down` or `proxy_exception`); `require` and `verify-ca` are always rejected |
+| `database.ssl.root_cert_file` | string | `""` | Root CA certificate for SSL verification (required with `verify-full`) |
+| `database.ssl.dev_opt_down` | bool | `false` | Dev-only departure from ADR-0033's floor: acknowledges `sslmode=disable` for ephemeral local development (kind's embedded PostgreSQL, testcontainers); never in production |
+| `database.ssl.proxy_exception` | bool | `false` | ADR-0033's proxy-terminated TLS departure: plaintext to a same-pod proxy on a loopback IP or Unix-socket host; the proxy verifies PostgreSQL |
 | `database.pool.max_connections` | int | `50` | Maximum open database connections |
 | `database.pool.max_idle_connections` | int | `10` | Maximum idle database connections |
 | `database.pool.conn_max_lifetime` | duration | `5m` | Maximum connection lifetime |
@@ -468,8 +470,10 @@ Complete table of all configuration properties, their environment variables, and
 | `database.password` | `HYPERFLEET_DATABASE_PASSWORD` | string | `""` |
 | `database.password_file` | `HYPERFLEET_DATABASE_PASSWORD_FILE` | string | `""` |
 | `database.debug` | `HYPERFLEET_DATABASE_DEBUG` | bool | `false` |
-| `database.ssl.mode` | `HYPERFLEET_DATABASE_SSL_MODE` | string | `disable` |
+| `database.ssl.mode` | `HYPERFLEET_DATABASE_SSL_MODE` | string | *(none — required)* |
 | `database.ssl.root_cert_file` | `HYPERFLEET_DATABASE_SSL_ROOT_CERT_FILE` | string | `""` |
+| `database.ssl.dev_opt_down` | `HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN` | bool | `false` |
+| `database.ssl.proxy_exception` | `HYPERFLEET_DATABASE_SSL_PROXY_EXCEPTION` | bool | `false` |
 | `database.pool.max_connections` | `HYPERFLEET_DATABASE_POOL_MAX_CONNECTIONS` | int | `50` |
 | `database.pool.max_idle_connections` | `HYPERFLEET_DATABASE_POOL_MAX_IDLE_CONNECTIONS` | int | `10` |
 | `database.pool.conn_max_lifetime` | `HYPERFLEET_DATABASE_POOL_CONN_MAX_LIFETIME` | duration | `5m` |
@@ -560,6 +564,9 @@ server:
 
 database:
   password: devpassword
+  ssl:
+    mode: disable          # local plaintext database
+    dev_opt_down: true     # ADR-0033 dev opt-down — see the ssl table above
 ```
 
 ### Enable TLS
@@ -607,7 +614,7 @@ The application performs comprehensive validation at startup.
 - `database.name`: required
 - `database.username`: required
 - `database.password`: required
-- `database.ssl.mode`: must be `disable`, `require`, `verify-ca`, or `verify-full`
+- `database.ssl.mode`: required (no default — an unset mode is a startup error, per ADR-0033). `verify-full` is the floor and requires `database.ssl.root_cert_file` and a TCP hostname or IP `database.host` (Unix-socket paths are rejected — PostgreSQL offers no TLS on a socket); `disable` is accepted only with `database.ssl.dev_opt_down` (dev-only) or `database.ssl.proxy_exception` (confined to a loopback IP or Unix-socket host); `require` and `verify-ca` are always rejected
 
 **Logging**:
 

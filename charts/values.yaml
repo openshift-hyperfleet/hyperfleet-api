@@ -138,12 +138,33 @@ config:
     # -- Enable SQL debug logging
     debug: false
 
-    # -- SSL / TLS settings for the database connection
+    # -- SSL / TLS settings for the database connection (ADR-0033)
     ssl:
-      # -- SSL mode (`disable`, `require`, `verify-ca`, `verify-full`)
-      mode: disable
-      # -- Path to the CA root certificate
-      root_cert_file: ""
+      # -- SSL mode. ADR-0033's transport floor is `verify-full` with a CA
+      # bundle; `disable` is allowed only with one of the two departures:
+      # `proxy_exception` (same-pod proxy) or the dev opt-down (kind's
+      # embedded PostgreSQL, testcontainers). Ignored when the
+      # built-in PostgreSQL is enabled: it serves no TLS, so the chart
+      # renders the dev opt-down for it (removed by HYPERFLEET-1886).
+      mode: verify-full
+      # -- Path to the CA bundle, mounted from the connection Secret's
+      # `ca.crt` key. Required with `verify-full`.
+      root_cert_file: /etc/hyperfleet/db-ca/ca.crt
+      # -- Dev-only departure from ADR-0033's floor, acknowledging
+      # `sslmode=disable` for kind's embedded PostgreSQL or testcontainers.
+      # Never set in production — the chart fails the render if it is set
+      # outside the built-in PostgreSQL; the production departure is
+      # `proxy_exception` below. Remove when HYPERFLEET-1886 issues the
+      # embedded PostgreSQL's certificate.
+      dev_opt_down: false
+      # -- ADR-0033's proxy-terminated TLS departure: the app connects in
+      # plaintext to a same-pod proxy (e.g. the Cloud SQL Auth Proxy on
+      # 127.0.0.1) that verifies PostgreSQL. Valid only with
+      # `mode: disable` and a loopback or Unix-socket host — the API fails
+      # closed otherwise. The proxy verifying its own connection, and the
+      # deployment documenting the boundary, remain the deployment's
+      # responsibility.
+      proxy_exception: false
 
     # -- Connection pool tuning
     pool:
@@ -386,7 +407,8 @@ database:
     # -- Use an external database instead of the built-in PostgreSQL
     enabled: false
     # -- Name of an existing Secret with keys: `db.host`, `db.port`,
-    # `db.name`, `db.user`, `db.password`
+    # `db.name`, `db.user`, `db.password`, and `ca.crt` (the CA bundle
+    # ADR-0033 requires; mounted at the ssl.root_cert_file path)
     secretName: ""
 
   # -- Built-in PostgreSQL for development and testing
@@ -600,9 +622,12 @@ validationSchema:
 
 # -- Additional environment variables injected into the API container.
 # Use sparingly — prefer `config.*` values above. Must not set
-# HYPERFLEET_SERVER_TLS_ENABLED: rendering fails if it does, since that env
-# var would override config.server.tls.enabled at runtime without the chart
-# knowing, leaving the Service/container port advertising the wrong protocol.
+# HYPERFLEET_SERVER_TLS_ENABLED, HYPERFLEET_DATABASE_SSL_MODE, or
+# HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN: rendering fails if it does, since
+# those env vars would override the chart-rendered config at runtime without
+# the chart knowing, bypassing ADR-0033's transport floor and the dev
+# opt-down's scoping (or, for TLS, leaving the Service advertising the wrong
+# protocol).
 extraEnv: []
 
 # -- Extra volume mounts added to the API container

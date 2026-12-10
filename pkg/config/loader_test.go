@@ -33,6 +33,9 @@ database:
   name: "testdb"
   username: "testuser"
   password: "testpass"
+  ssl:
+    mode: verify-full
+    root_cert_file: /tmp/test-ca.crt
 logging:
   level: "debug"
 metrics:
@@ -287,6 +290,9 @@ database:
   name: "filedb"
   username: "test"
   password: "test"
+  ssl:
+    mode: verify-full
+    root_cert_file: /tmp/test-ca.crt
 logging:
   level: "info"
   format: "file-format"
@@ -416,4 +422,51 @@ func TestConfigLoader_FlagParsing(t *testing.T) {
 	Expect(cfg.Server.Timeouts.Read.Seconds()).To(Equal(float64(10)), "duration parsing")
 	Expect(cfg.Server.JWT.Enabled).To(BeFalse(), "bool parsing")
 	Expect(cfg.Database.Pool.MaxConnections).To(Equal(50), "int parsing")
+}
+
+// TestConfigLoader_UnixSocketHostWithProxyException verifies the loader
+// accepts ADR-0033's proxy-exception shape end to end: a Unix-socket host
+// (which is neither a hostname nor an IP, so the Host struct tag must
+// explicitly allow it) with sslmode=disable and the proxy acknowledgment.
+// The DatabaseConfig.Validate unit tests bypass the struct-tag validation,
+// so this is the only coverage of the two layers agreeing.
+func TestConfigLoader_UnixSocketHostWithProxyException(t *testing.T) {
+	RegisterTestingT(t)
+
+	SetMinimalTestEnv(t)
+	t.Setenv("HYPERFLEET_DATABASE_HOST", "/cloudsql/project/region/instance")
+	t.Setenv("HYPERFLEET_DATABASE_SSL_MODE", "disable")
+	t.Setenv("HYPERFLEET_DATABASE_SSL_ROOT_CERT_FILE", "")
+	t.Setenv("HYPERFLEET_DATABASE_SSL_PROXY_EXCEPTION", "true")
+
+	loader := NewConfigLoader()
+	cmd := &cobra.Command{}
+	ctx := context.Background()
+
+	cfg, err := loader.Load(ctx, cmd)
+
+	Expect(err).NotTo(HaveOccurred())
+	Expect(cfg.Database.Host).To(Equal("/cloudsql/project/region/instance"))
+	Expect(cfg.Database.SSL.ProxyException).To(BeTrue())
+}
+
+// TestConfigLoader_RejectsPlaintextWithoutDeparture pins the loader's
+// wiring of DatabaseConfig.Validate (TEST-01): the unit tests cover
+// Validate itself, but nothing else would fail if the call in
+// validateConfig were dropped — every other loader test passes the floor.
+// This is the startup-fail-closed path of HYPERFLEET-1902 end to end.
+func TestConfigLoader_RejectsPlaintextWithoutDeparture(t *testing.T) {
+	RegisterTestingT(t)
+
+	SetMinimalTestEnv(t)
+	t.Setenv("HYPERFLEET_DATABASE_SSL_MODE", "disable")
+	t.Setenv("HYPERFLEET_DATABASE_SSL_ROOT_CERT_FILE", "")
+	// Hermetic: an ambient DEV_OPT_DOWN/PROXY_EXCEPTION (e.g. exported by the
+	// Makefile's dev targets) must not flip this into a pass case.
+	t.Setenv("HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN", "false")
+	t.Setenv("HYPERFLEET_DATABASE_SSL_PROXY_EXCEPTION", "false")
+
+	_, err := NewConfigLoader().Load(context.Background(), &cobra.Command{})
+
+	Expect(err).To(MatchError(ContainSubstring("database config validation failed")))
 }

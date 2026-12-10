@@ -240,16 +240,36 @@ database:
     secretName: my-db-secret  # must contain db.host, db.port, db.name, db.user, db.password
 ```
 
-### 3.4 ConfigMap: SSL mode must be "disable"
+### 3.4 Values: SSL mode must be "disable" with the proxy exception
+
+Chart values — note the `config.` prefix: `database.ssl.*` at the top level
+is a config-file key the chart does not read.
 
 ```yaml
-# config.yaml mounted at /config/config.yaml
-database:
-  ssl:
-    mode: disable   # required — proxy handles TLS, not PostgreSQL
+config:
+  database:
+    ssl:
+      mode: disable          # required — proxy handles TLS, not PostgreSQL
+      proxy_exception: true  # ADR-0033's proxy-terminated TLS departure
 ```
 
-> If `ssl.mode` is absent from the config, it defaults to `"disable"`.
+`proxy_exception: true` acknowledges ADR-0033's proxy-terminated TLS
+departure: the app connects in plaintext to the same-pod proxy, which
+verifies PostgreSQL. It is valid only with `mode: disable` and a loopback
+or Unix-socket `db.host` (this setup uses `127.0.0.1`) — the API fails
+closed otherwise, so the unverified hop cannot silently leave the pod.
+
+> **Upgrading from before HYPERFLEET-1902:** this deployment breaks at
+> startup on upgrade until `config.database.ssl.proxy_exception: true` is
+> added to the chart values — previously `mode: disable` alone was
+> accepted, and it no longer is. The failure is immediate and names the fix.
+> With `config.existingConfigMap`, chart values do not modify the
+> ConfigMap: update the ConfigMap's own `database.ssl` block instead, and
+> keep the chart's `config.database.ssl.mode` aligned with it so the CA
+> mounting decision stays correct.
+
+> If `ssl.mode` is absent from the config, the API fails at startup: an
+> unset sslmode is an error, not a fallback.
 
 ---
 
@@ -428,7 +448,7 @@ gcloud projects add-iam-policy-binding hcm-hyperfleet \
 - [ ] Secret has `db.host=127.0.0.1` and a **non-empty** `db.password`
 - [ ] Proxy configured under **`nativeSidecars`** (not `sidecars`) with `--auto-iam-authn` and correct instance connection name (`project:region:instance`)
 - [ ] `database.external.enabled=true` and `secretName` pointing to the correct secret
-- [ ] ConfigMap sets `database.ssl.mode: disable`
+- [ ] Chart values set `config.database.ssl.mode: disable` and `config.database.ssl.proxy_exception: true`
 - [ ] Proxy logs show "The proxy has started successfully and is ready for new connections!"
 - [ ] `psql` from a debug container connects to `localhost:5432` successfully
 - [ ] All pod containers reach 2/2 Running, 0 restarts

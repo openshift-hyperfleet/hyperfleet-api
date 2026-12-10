@@ -103,8 +103,21 @@ export HYPERFLEET_DATABASE_PORT=5432
 export HYPERFLEET_DATABASE_NAME=hyperfleet
 export HYPERFLEET_DATABASE_USERNAME=hyperfleet
 export HYPERFLEET_DATABASE_PASSWORD=my-password
-export HYPERFLEET_DATABASE_SSL_MODE=require   # for remote databases
+export HYPERFLEET_DATABASE_SSL_MODE=verify-full   # ADR-0033 floor for remote databases
+export HYPERFLEET_DATABASE_SSL_ROOT_CERT_FILE=/path/to/ca.crt   # the server's CA bundle
 ```
+
+> **Do not use `make run` / `make run-no-auth` / `make db/migrate` with an
+> external database:** those targets pass `--db-host localhost` and
+> `--db-ssl-mode disable` flags, which override the environment above
+> (flags outrank env vars). With an external database, run the binary
+> directly — `./bin/hyperfleet-api migrate` then `./bin/hyperfleet-api
+> serve` — so the exported host and `verify-full` settings are what the
+> API sees. Note the API also validates JWT at startup: the example config
+> ships `jwt.enabled: true` with placeholder issuer values, so fill in a
+> real `issuer_url` (and JWKS source) before serving, or disable JWT for
+> local runs with `HYPERFLEET_SERVER_JWT_ENABLED=false` — the same thing
+> `make run-no-auth` sets.
 
 ## Running the Service
 
@@ -467,10 +480,12 @@ make test-integration
 Configure JWT, TLS, and DB SSL with flags, config file, or `HYPERFLEET_*` env vars.
 
 ```bash
-# Local: disable auth, TLS, and DB SSL
+# Local: disable auth, TLS, and DB SSL — the dev opt-down acknowledges the
+# plaintext local container (ADR-0033)
 HYPERFLEET_SERVER_JWT_ENABLED=false \
 HYPERFLEET_SERVER_TLS_ENABLED=false \
 HYPERFLEET_DATABASE_SSL_MODE=disable \
+HYPERFLEET_DATABASE_SSL_DEV_OPT_DOWN=true \
 ./bin/hyperfleet-api serve
 
 # Same as above for JWT/TLS (DB SSL follows make db defaults)

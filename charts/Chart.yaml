@@ -2,7 +2,11 @@ apiVersion: v2
 name: hyperfleet-api
 description: HyperFleet API - Cluster Lifecycle Management Service
 type: application
-version: 1.4.1
+# Major bump: the ADR-0033 transport-floor change alters the chart contract —
+# the external Secret requires a ca.crt key, previously-valid values
+# (dev_opt_down on the external path, custom root_cert_file paths) now fail
+# the render, and the built-in PostgreSQL renders the dev opt-down.
+version: 2.0.0
 appVersion: "0.0.0-dev"
 maintainers:
   - name: HyperFleet Team

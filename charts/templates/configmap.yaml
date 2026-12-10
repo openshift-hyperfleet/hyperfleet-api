@@ -106,9 +106,28 @@ data:
       # Application behavior settings
       debug: {{ .Values.config.database.debug }}
 
+      {{- if and (not .Values.database.external.enabled) .Values.database.postgresql.enabled }}
+      # The built-in PostgreSQL serves no TLS (HYPERFLEET-1886 adds it), so
+      # verify-full cannot connect to it: the chart renders ADR-0033's dev
+      # opt-down for the embedded database. Remove when HYPERFLEET-1886
+      # issues the embedded PostgreSQL's certificate.
+      ssl:
+        mode: disable
+        root_cert_file: ""
+        dev_opt_down: true
+      {{- else }}
+      {{- if .Values.config.database.ssl.dev_opt_down }}
+      {{- fail "config.database.ssl.dev_opt_down is dev-only (ADR-0033) and only valid with the built-in PostgreSQL; the production departure is proxy_exception" }}
+      {{- end }}
+      {{- if and (eq .Values.config.database.ssl.mode "verify-full") (ne .Values.config.database.ssl.root_cert_file "/etc/hyperfleet/db-ca/ca.crt") }}
+      {{- fail "config.database.ssl.root_cert_file must be /etc/hyperfleet/db-ca/ca.crt with mode=verify-full: the chart mounts the connection Secret's ca.crt at that path and nowhere else" }}
+      {{- end }}
       ssl:
         mode: {{ .Values.config.database.ssl.mode }}
         root_cert_file: {{ .Values.config.database.ssl.root_cert_file | quote }}
+        dev_opt_down: false
+        proxy_exception: {{ .Values.config.database.ssl.proxy_exception }}
+      {{- end }}
 
       pool:
         max_connections: {{ .Values.config.database.pool.max_connections }}
