@@ -206,6 +206,8 @@ EXPECTED_PG_MOUNTS=$'postgresql:socket=/var/run/postgresql\npostgresql:tls=/etc/
 [ "$PG_MOUNTS" = "$EXPECTED_PG_MOUNTS" ] || fail "expected both PostgreSQL containers to share the tls and socket volumes, got: ${PG_MOUNTS:-<missing>}"
 RELOAD_COMMAND=$(echo "$OUTPUT" | $YQ eval "$PG_SPEC"' | .containers[] | select(.name == "tls-reload") | .command[2]' -)
 assert_contains "$RELOAD_COMMAND" 'pg_reload_conf()' "expected the tls-reload container to reload PostgreSQL"
+RELOAD_SECURITY=$(echo "$OUTPUT" | $YQ eval "$PG_SPEC"' | .containers[] | select(.name == "tls-reload") | .securityContext | (.runAsUser | tostring) + " " + (.runAsNonRoot | tostring) + " " + (.allowPrivilegeEscalation | tostring) + " " + (.readOnlyRootFilesystem | tostring) + " " + .capabilities.drop[0] + " " + .seccompProfile.type' -)
+[ "$RELOAD_SECURITY" = "999 true false true ALL RuntimeDefault" ] || fail "expected tls-reload to run as uid 999 with the chart's restricted security context, got: ${RELOAD_SECURITY:-<missing>}"
 echo "$OUTPUT" | kubeconform_validate
 pass "Built-in PostgreSQL TLS config template"
 
