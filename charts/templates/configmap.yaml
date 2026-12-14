@@ -107,14 +107,20 @@ data:
       debug: {{ .Values.config.database.debug }}
 
       {{- if and (not .Values.database.external.enabled) .Values.database.postgresql.enabled }}
-      # The built-in PostgreSQL serves no TLS (HYPERFLEET-1886 adds it), so
-      # verify-full cannot connect to it: the chart renders ADR-0033's dev
-      # opt-down for the embedded database. Remove when HYPERFLEET-1886
-      # issues the embedded PostgreSQL's certificate.
+      {{- if .Values.database.postgresql.tls.enabled }}
+      # Verify the built-in PostgreSQL against the CA in its server Secret.
+      ssl:
+        mode: verify-full
+        root_cert_file: "/etc/hyperfleet/db-ca/ca.crt"
+        dev_opt_down: false
+        proxy_exception: false
+      {{- else }}
+      # Built-in PostgreSQL without TLS: ADR-0033's dev opt-down, local development only.
       ssl:
         mode: disable
         root_cert_file: ""
         dev_opt_down: true
+      {{- end }}
       {{- else }}
       {{- if .Values.config.database.ssl.dev_opt_down }}
       {{- fail "config.database.ssl.dev_opt_down is dev-only (ADR-0033) and only valid with the built-in PostgreSQL; the production departure is proxy_exception" }}

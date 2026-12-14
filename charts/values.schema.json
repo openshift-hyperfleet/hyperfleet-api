@@ -951,6 +951,40 @@
                   "description": "StorageClass name; empty string uses the cluster default"
                 }
               }
+            },
+            "tls": {
+              "type": "object",
+              "description": "TLS for the built-in PostgreSQL pod",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Serve TLS from secretName; an API that uses this instance connects at verify-full"
+                },
+                "secretName": {
+                  "type": "string",
+                  "description": "Name of an existing kubernetes.io/tls Secret with tls.crt, tls.key and ca.crt keys"
+                }
+              },
+              "if": {
+                "properties": {
+                  "enabled": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "enabled"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "secretName": {
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "secretName"
+                ]
+              }
             }
           }
         }

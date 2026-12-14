@@ -143,9 +143,10 @@ config:
       # -- SSL mode. ADR-0033's transport floor is `verify-full` with a CA
       # bundle; `disable` is allowed only with one of the two departures:
       # `proxy_exception` (same-pod proxy) or the dev opt-down (kind's
-      # embedded PostgreSQL, testcontainers). Ignored when the
-      # built-in PostgreSQL is enabled: it serves no TLS, so the chart
-      # renders the dev opt-down for it (removed by HYPERFLEET-1886).
+      # embedded PostgreSQL, testcontainers). Ignored when the API uses the
+      # built-in PostgreSQL (`database.external.enabled=false`): the chart
+      # renders `verify-full` if `database.postgresql.tls.enabled`, and the
+      # dev opt-down otherwise.
       mode: verify-full
       # -- Path to the CA bundle, mounted from the connection Secret's
       # `ca.crt` key. Required with `verify-full`.
@@ -154,8 +155,8 @@ config:
       # `sslmode=disable` for kind's embedded PostgreSQL or testcontainers.
       # Never set in production — the chart fails the render if it is set
       # outside the built-in PostgreSQL; the production departure is
-      # `proxy_exception` below. Remove when HYPERFLEET-1886 issues the
-      # embedded PostgreSQL's certificate.
+      # `proxy_exception` below. With the built-in PostgreSQL leave it
+      # `false`: the chart sets the opt-down itself when TLS is off.
       dev_opt_down: false
       # -- ADR-0033's proxy-terminated TLS departure: the app connects in
       # plaintext to a same-pod proxy (e.g. the Cloud SQL Auth Proxy on
@@ -441,6 +442,18 @@ database:
       size: 1Gi
       # -- StorageClass name (empty for cluster default)
       storageClass: ""
+    # -- TLS for the built-in PostgreSQL
+    tls:
+      # -- Serve TLS from `secretName`. An API that uses this instance then
+      # connects at `verify-full` with the Secret's `ca.crt`. When `false`, it
+      # gets ADR-0033's dev opt-down, for local development only.
+      enabled: false
+      # -- Existing `kubernetes.io/tls` Secret with `tls.crt`, `tls.key` and
+      # `ca.crt` (cert-manager's output). Its SANs must include the
+      # `<fullname>-postgresql` Service name. Required when `enabled`. The pod
+      # runs with `fsGroup: 999`, the default image's postgres group. A custom
+      # `image` needs that group, and `sh`, `sha256sum` and `psql` for `tls-reload`.
+      secretName: ""
 
 # -- Monitoring and alerting configuration
 monitoring:

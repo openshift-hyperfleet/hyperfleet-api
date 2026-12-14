@@ -52,9 +52,23 @@ spec:
         {{- include "hyperfleet-api.selectorLabelsWithoutComponent" . | nindent 8 }}
         app.kubernetes.io/component: postgresql
     spec:
+      {{- if .Values.database.postgresql.tls.enabled }}
+      securityContext:
+        # The postgres group of the image: PostgreSQL accepts a root-owned key only if group-readable.
+        fsGroup: 999
+      {{- end }}
       containers:
       - name: postgresql
         image: {{ .Values.database.postgresql.image }}
+        {{- if .Values.database.postgresql.tls.enabled }}
+        args:
+        - -c
+        - ssl=on
+        - -c
+        - ssl_cert_file=/etc/postgresql/tls/tls.crt
+        - -c
+        - ssl_key_file=/etc/postgresql/tls/tls.key
+        {{- end }}
         ports:
         - name: postgresql
           containerPort: {{ .Values.database.postgresql.port }}
@@ -68,10 +82,19 @@ spec:
           value: {{ .Values.database.postgresql.password }}
         resources:
           {{- toYaml .Values.database.postgresql.resources | nindent 10 }}
-        {{- if .Values.database.postgresql.persistence.enabled }}
+        {{- if or .Values.database.postgresql.persistence.enabled .Values.database.postgresql.tls.enabled }}
         volumeMounts:
+        {{- if .Values.database.postgresql.persistence.enabled }}
         - name: data
           mountPath: /var/lib/postgresql/data
+        {{- end }}
+        {{- if .Values.database.postgresql.tls.enabled }}
+        - name: tls
+          mountPath: /etc/postgresql/tls
+          readOnly: true
+        - name: socket
+          mountPath: /var/run/postgresql
+        {{- end }}
         {{- end }}
         readinessProbe:
           exec:
@@ -93,11 +116,59 @@ spec:
             - {{ .Values.database.postgresql.database }}
           initialDelaySeconds: 30
           periodSeconds: 10
-      {{- if .Values.database.postgresql.persistence.enabled }}
+      {{- if .Values.database.postgresql.tls.enabled }}
+      # PostgreSQL does not re-read renewed certificate files by itself, and a restart loses unpersisted data.
+      - name: tls-reload
+        image: {{ .Values.database.postgresql.image }}
+        command:
+        - sh
+        - -c
+        - |
+          trap 'exit 0' INT TERM
+          loaded=""
+          while true; do
+            current=$(cat /etc/postgresql/tls/tls.crt /etc/postgresql/tls/tls.key | sha256sum)
+            # Empty at start: a restarted container cannot know what PostgreSQL last read.
+            if [ "$current" != "$loaded" ] &&
+              psql -h /var/run/postgresql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc 'select pg_reload_conf()'; then
+              loaded=$current
+              echo "reloaded TLS"
+            fi
+            sleep 60 &
+            wait $!
+          done
+        env:
+        - name: POSTGRES_DB
+          value: {{ .Values.database.postgresql.database }}
+        - name: POSTGRES_USER
+          value: {{ .Values.database.postgresql.user }}
+        volumeMounts:
+        - name: tls
+          mountPath: /etc/postgresql/tls
+          readOnly: true
+        - name: socket
+          mountPath: /var/run/postgresql
+      {{- end }}
+      {{- if or .Values.database.postgresql.persistence.enabled .Values.database.postgresql.tls.enabled }}
       volumes:
+      {{- if .Values.database.postgresql.persistence.enabled }}
       - name: data
         persistentVolumeClaim:
           claimName: {{ include "hyperfleet-api.fullname" . }}-postgresql
+      {{- end }}
+      {{- if .Values.database.postgresql.tls.enabled }}
+      - name: tls
+        secret:
+          secretName: {{ .Values.database.postgresql.tls.secretName }}
+          defaultMode: 0640
+          items:
+          - key: tls.crt
+            path: tls.crt
+          - key: tls.key
+            path: tls.key
+      - name: socket
+        emptyDir: {}
+      {{- end }}
       {{- end }}
 ---
 {{- if .Values.database.postgresql.persistence.enabled }}
