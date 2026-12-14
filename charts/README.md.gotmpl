@@ -101,6 +101,11 @@ restart and logs `reloaded TLS`. Do not delete the PostgreSQL pod to apply a
 certificate: without persistence its data is lost, and running API pods do not
 migrate the new empty database until they restart.
 
+A renewal under the same CA needs nothing else. A new CA is different: it
+arrives in the same Secret as the server certificate it signs, so the rotation
+order above cannot apply. Restart the API pods right after that certificate is
+issued. Until then, new connections fail `verify-full`.
+
 {{ template "chart.maintainersSection" . }}
 
 {{ template "chart.requirementsSection" . }}
