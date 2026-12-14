@@ -96,8 +96,11 @@ fails closed.
 
 **Certificate renewal on the built-in PostgreSQL**: the `tls-reload` container
 in the PostgreSQL pod checks the certificate files every minute. When they
-change, and once at its start, it reloads PostgreSQL's configuration without a
-restart and logs `reloaded TLS`. Do not delete the PostgreSQL pod to apply a
+change, and once at startup, it asks PostgreSQL to reload its configuration.
+The message `requested PostgreSQL TLS reload` confirms that PostgreSQL received
+the signal. Check the PostgreSQL logs for certificate errors. If PostgreSQL
+rejects the files, correct the certificate or key in the Secret to trigger
+another request. Do not delete the PostgreSQL pod to apply a
 certificate: without persistence its data is lost, and running API pods do not
 migrate the new empty database until they restart.
 

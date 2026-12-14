@@ -135,14 +135,14 @@ spec:
         - -c
         - |
           trap 'exit 0' INT TERM
-          loaded=""
+          requested=""
           while true; do
-            current=$(cat /etc/postgresql/tls/tls.crt /etc/postgresql/tls/tls.key | sha256sum)
-            # Empty at start: a restarted container cannot know what PostgreSQL last read.
-            if [ "$current" != "$loaded" ] &&
-              psql -h /var/run/postgresql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc 'select pg_reload_conf()'; then
-              loaded=$current
-              echo "reloaded TLS"
+            if current=$(sha256sum /etc/postgresql/tls/tls.crt /etc/postgresql/tls/tls.key) &&
+              [ "$current" != "$requested" ] &&
+              result=$(psql -h /var/run/postgresql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc 'select pg_reload_conf()') &&
+              [ "$result" = t ]; then
+              requested=$current
+              echo "requested PostgreSQL TLS reload"
             fi
             sleep 60 &
             wait $!
