@@ -27,7 +27,8 @@ helm install {{ template "chart.name" . }} oci://REGISTRY/{{ template "chart.nam
 ## Transport Security (ADR-0033)
 
 Every direct PostgreSQL connection must verify the server: `sslmode=verify-full`
-against the CA bundle carried in the connection Secret's `ca.crt` key. The API
+against the CA bundle carried in the connection Secret's `ca.crt` key (for the
+built-in PostgreSQL with TLS, its server Secret's `ca.crt`; see below). The API
 validates its effective settings at startup and refuses to start otherwise
 (`require` and `verify-ca` are weaker than the floor and never accepted).
 
@@ -72,10 +73,18 @@ validates its effective settings at startup and refuses to start otherwise
   The proxy verifying its own connection to PostgreSQL, and documenting the
   boundary, remain the deployment's responsibility (see
   `docs/cloudsql-proxy-setup.md`).
-- **Built-in PostgreSQL**: serves no TLS today, so the chart renders
-  ADR-0033's dev opt-down (`sslmode=disable` with `database.ssl.dev_opt_down=true`)
-  for it — valid for ephemeral local development only. HYPERFLEET-1886 will
-  issue the embedded PostgreSQL's certificate and remove the opt-down.
+- **Built-in PostgreSQL**: with `database.postgresql.tls.enabled=true` it
+  serves TLS from the Secret in `database.postgresql.tls.secretName`. The API
+  connects at `verify-full` with that Secret's `ca.crt`, not the connection
+  Secret's: the chart renders the connection Secret and cannot copy a CA
+  issued at deploy time into it.
+  The Secret must exist in the release namespace with `tls.crt`, `tls.key` and
+  `ca.crt` (cert-manager's output for a CA issuer). Without it, pods that mount
+  it do not start. The certificate's SANs must include the
+  `<fullname>-postgresql` Service name, or the API fails verification.
+  Without TLS (the default) the chart renders ADR-0033's dev opt-down
+  (`sslmode=disable` with `database.ssl.dev_opt_down=true`), for ephemeral
+  local development only.
 
 **CA rotation and trust reload**: the API reads the CA bundle from the mounted
 Secret at connection setup and does not live-reload it — a pod restart picks up
@@ -84,6 +93,21 @@ coordination window is needed: add the new CA to the Secret's `ca.crt` (the
 bundle may hold more than one CA), restart the API pods, and only then switch
 the server certificate. A certificate switched before the bundle is updated
 fails closed.
+
+**Certificate renewal on the built-in PostgreSQL**: the `tls-reload` container
+in the PostgreSQL pod checks the certificate files every minute. When they
+change, and once at startup, it asks PostgreSQL to reload its configuration.
+The message `requested PostgreSQL TLS reload` confirms that PostgreSQL received
+the signal. Check the PostgreSQL logs for certificate errors. If PostgreSQL
+rejects the files, correct the certificate or key in the Secret to trigger
+another request. Do not delete the PostgreSQL pod to apply a
+certificate: without persistence its data is lost, and running API pods do not
+migrate the new empty database until they restart.
+
+A renewal under the same CA needs nothing else. A new CA is different: it
+arrives in the same Secret as the server certificate it signs, so the rotation
+order above cannot apply. Restart the API pods right after that certificate is
+issued. Until then, new connections fail `verify-full`.
 
 {{ template "chart.maintainersSection" . }}
 

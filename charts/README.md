@@ -1,6 +1,6 @@
 # hyperfleet-api
 
-![Version: 2.0.0](https://img.shields.io/badge/Version-2.0.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.0.0-dev](https://img.shields.io/badge/AppVersion-0.0.0--dev-informational?style=flat-square)
+![Version: 2.1.0](https://img.shields.io/badge/Version-2.1.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.0.0-dev](https://img.shields.io/badge/AppVersion-0.0.0--dev-informational?style=flat-square)
 
 HyperFleet API - Cluster Lifecycle Management Service
 
@@ -25,7 +25,8 @@ helm install hyperfleet-api oci://REGISTRY/hyperfleet-api \
 ## Transport Security (ADR-0033)
 
 Every direct PostgreSQL connection must verify the server: `sslmode=verify-full`
-against the CA bundle carried in the connection Secret's `ca.crt` key. The API
+against the CA bundle carried in the connection Secret's `ca.crt` key (for the
+built-in PostgreSQL with TLS, its server Secret's `ca.crt`; see below). The API
 validates its effective settings at startup and refuses to start otherwise
 (`require` and `verify-ca` are weaker than the floor and never accepted).
 
@@ -70,10 +71,18 @@ validates its effective settings at startup and refuses to start otherwise
   The proxy verifying its own connection to PostgreSQL, and documenting the
   boundary, remain the deployment's responsibility (see
   `docs/cloudsql-proxy-setup.md`).
-- **Built-in PostgreSQL**: serves no TLS today, so the chart renders
-  ADR-0033's dev opt-down (`sslmode=disable` with `database.ssl.dev_opt_down=true`)
-  for it — valid for ephemeral local development only. HYPERFLEET-1886 will
-  issue the embedded PostgreSQL's certificate and remove the opt-down.
+- **Built-in PostgreSQL**: with `database.postgresql.tls.enabled=true` it
+  serves TLS from the Secret in `database.postgresql.tls.secretName`. The API
+  connects at `verify-full` with that Secret's `ca.crt`, not the connection
+  Secret's: the chart renders the connection Secret and cannot copy a CA
+  issued at deploy time into it.
+  The Secret must exist in the release namespace with `tls.crt`, `tls.key` and
+  `ca.crt` (cert-manager's output for a CA issuer). Without it, pods that mount
+  it do not start. The certificate's SANs must include the
+  `<fullname>-postgresql` Service name, or the API fails verification.
+  Without TLS (the default) the chart renders ADR-0033's dev opt-down
+  (`sslmode=disable` with `database.ssl.dev_opt_down=true`), for ephemeral
+  local development only.
 
 **CA rotation and trust reload**: the API reads the CA bundle from the mounted
 Secret at connection setup and does not live-reload it — a pod restart picks up
@@ -82,6 +91,21 @@ coordination window is needed: add the new CA to the Secret's `ca.crt` (the
 bundle may hold more than one CA), restart the API pods, and only then switch
 the server certificate. A certificate switched before the bundle is updated
 fails closed.
+
+**Certificate renewal on the built-in PostgreSQL**: the `tls-reload` container
+in the PostgreSQL pod checks the certificate files every minute. When they
+change, and once at startup, it asks PostgreSQL to reload its configuration.
+The message `requested PostgreSQL TLS reload` confirms that PostgreSQL received
+the signal. Check the PostgreSQL logs for certificate errors. If PostgreSQL
+rejects the files, correct the certificate or key in the Secret to trigger
+another request. Do not delete the PostgreSQL pod to apply a
+certificate: without persistence its data is lost, and running API pods do not
+migrate the new empty database until they restart.
+
+A renewal under the same CA needs nothing else. A new CA is different: it
+arrives in the same Secret as the server certificate it signs, so the rotation
+order above cannot apply. Restart the API pods right after that certificate is
+issued. Until then, new connections fail `verify-full`.
 
 ## Maintainers
 
@@ -133,9 +157,9 @@ fails closed.
 | config.database.name | string | `"hyperfleet"` | Database name |
 | config.database.debug | bool | `false` | Enable SQL debug logging |
 | config.database.ssl | object | `{"dev_opt_down":false,"mode":"verify-full","proxy_exception":false,"root_cert_file":"/etc/hyperfleet/db-ca/ca.crt"}` | SSL / TLS settings for the database connection (ADR-0033) |
-| config.database.ssl.mode | string | `"verify-full"` | SSL mode. ADR-0033's transport floor is `verify-full` with a CA bundle; `disable` is allowed only with one of the two departures: `proxy_exception` (same-pod proxy) or the dev opt-down (kind's embedded PostgreSQL, testcontainers). Ignored when the built-in PostgreSQL is enabled: it serves no TLS, so the chart renders the dev opt-down for it (removed by HYPERFLEET-1886). |
+| config.database.ssl.mode | string | `"verify-full"` | SSL mode. ADR-0033's transport floor is `verify-full` with a CA bundle; `disable` is allowed only with one of the two departures: `proxy_exception` (same-pod proxy) or the dev opt-down (kind's embedded PostgreSQL, testcontainers). Ignored when the API uses the built-in PostgreSQL (`database.external.enabled=false`): the chart renders `verify-full` if `database.postgresql.tls.enabled`, and the dev opt-down otherwise. |
 | config.database.ssl.root_cert_file | string | `"/etc/hyperfleet/db-ca/ca.crt"` | Path to the CA bundle, mounted from the connection Secret's `ca.crt` key. Required with `verify-full`. |
-| config.database.ssl.dev_opt_down | bool | `false` | Dev-only departure from ADR-0033's floor, acknowledging `sslmode=disable` for kind's embedded PostgreSQL or testcontainers. Never set in production — the chart fails the render if it is set outside the built-in PostgreSQL; the production departure is `proxy_exception` below. Remove when HYPERFLEET-1886 issues the embedded PostgreSQL's certificate. |
+| config.database.ssl.dev_opt_down | bool | `false` | Dev-only departure from ADR-0033's floor, acknowledging `sslmode=disable` for kind's embedded PostgreSQL or testcontainers. Never set in production — the chart fails the render if it is set outside the built-in PostgreSQL; the production departure is `proxy_exception` below. With the built-in PostgreSQL leave it `false`: the chart sets the opt-down itself when TLS is off. |
 | config.database.ssl.proxy_exception | bool | `false` | ADR-0033's proxy-terminated TLS departure: the app connects in plaintext to a same-pod proxy (e.g. the Cloud SQL Auth Proxy on 127.0.0.1) that verifies PostgreSQL. Valid only with `mode: disable` and a loopback or Unix-socket host — the API fails closed otherwise. The proxy verifying its own connection, and the deployment documenting the boundary, remain the deployment's responsibility. |
 | config.database.pool | object | `{"conn_max_idle_time":"1m","conn_max_lifetime":"5m","conn_retry_attempts":10,"conn_retry_interval":"3s","max_connections":50,"max_idle_connections":10,"request_timeout":"30s"}` | Connection pool tuning |
 | config.database.pool.max_connections | int | `50` | Maximum number of open connections |
@@ -199,11 +223,11 @@ fails closed.
 | podDisruptionBudget | object | `{"enabled":false,"minAvailable":1}` | PodDisruptionBudget configuration |
 | podDisruptionBudget.enabled | bool | `false` | Enable the PDB |
 | podDisruptionBudget.minAvailable | int | `1` | Minimum number of available pods during disruption |
-| database | object | `{"external":{"enabled":false,"secretName":""},"postgresql":{"database":"hyperfleet","enabled":true,"image":"docker.io/library/postgres:14.25","password":"hyperfleet-dev-password","persistence":{"enabled":false,"size":"1Gi","storageClass":""},"port":5432,"resources":{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"100m","memory":"128Mi"}},"user":"hyperfleet"}}` | Database infrastructure settings. For **production**, set `database.external.enabled=true` and supply a secret with connection details. For **development**, the built-in PostgreSQL pod is enabled by default. |
+| database | object | `{"external":{"enabled":false,"secretName":""},"postgresql":{"database":"hyperfleet","enabled":true,"image":"docker.io/library/postgres:14.25","password":"hyperfleet-dev-password","persistence":{"enabled":false,"size":"1Gi","storageClass":""},"port":5432,"resources":{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"100m","memory":"128Mi"}},"tls":{"enabled":false,"secretName":""},"user":"hyperfleet"}}` | Database infrastructure settings. For **production**, set `database.external.enabled=true` and supply a secret with connection details. For **development**, the built-in PostgreSQL pod is enabled by default. |
 | database.external | object | `{"enabled":false,"secretName":""}` | External database configuration (production) |
 | database.external.enabled | bool | `false` | Use an external database instead of the built-in PostgreSQL |
 | database.external.secretName | string | `""` | Name of an existing Secret with keys: `db.host`, `db.port`, `db.name`, `db.user`, `db.password`, and `ca.crt` (the CA bundle ADR-0033 requires; mounted at the ssl.root_cert_file path) |
-| database.postgresql | object | `{"database":"hyperfleet","enabled":true,"image":"docker.io/library/postgres:14.25","password":"hyperfleet-dev-password","persistence":{"enabled":false,"size":"1Gi","storageClass":""},"port":5432,"resources":{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"100m","memory":"128Mi"}},"user":"hyperfleet"}` | Built-in PostgreSQL for development and testing |
+| database.postgresql | object | `{"database":"hyperfleet","enabled":true,"image":"docker.io/library/postgres:14.25","password":"hyperfleet-dev-password","persistence":{"enabled":false,"size":"1Gi","storageClass":""},"port":5432,"resources":{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"100m","memory":"128Mi"}},"tls":{"enabled":false,"secretName":""},"user":"hyperfleet"}` | Built-in PostgreSQL for development and testing |
 | database.postgresql.enabled | bool | `true` | Deploy a single-pod PostgreSQL instance |
 | database.postgresql.image | string | `"docker.io/library/postgres:14.25"` | PostgreSQL container image |
 | database.postgresql.database | string | `"hyperfleet"` | Database name |
@@ -215,6 +239,9 @@ fails closed.
 | database.postgresql.persistence.enabled | bool | `false` | Enable persistent storage (uses emptyDir when disabled) |
 | database.postgresql.persistence.size | string | `"1Gi"` | Volume size |
 | database.postgresql.persistence.storageClass | string | `""` | StorageClass name (empty for cluster default) |
+| database.postgresql.tls | object | `{"enabled":false,"secretName":""}` | TLS for the built-in PostgreSQL |
+| database.postgresql.tls.enabled | bool | `false` | Serve TLS from `secretName`. An API that uses this instance then connects at `verify-full` with the Secret's `ca.crt`. When `false`, it gets ADR-0033's dev opt-down, for local development only. |
+| database.postgresql.tls.secretName | string | `""` | Existing `kubernetes.io/tls` Secret with `tls.crt`, `tls.key` and `ca.crt` (cert-manager's output). Its SANs must include the `<fullname>-postgresql` Service name. Required when `enabled`. The pod runs with `fsGroup: 999`, the default image's postgres group. A custom `image` needs that group, and `sh`, `sha256sum` and `psql` for `tls-reload`. |
 | monitoring | object | `{"dashboard":{"enabled":false},"podMonitoring":{"additionalLabels":{},"enabled":false,"interval":"30s","metricRelabeling":[],"tlsConfig":{"insecureSkipVerify":false}},"prometheusRule":{"additionalLabels":{},"enabled":false,"namespace":"","rules":{"reconciliationStuck":{"for":"5m","runbookUrl":""},"reconciliationTimeout":{"durationSeconds":1800,"for":"5m","runbookUrl":""}}},"serviceMonitor":{"enabled":false,"honorLabels":true,"interval":"30s","labels":{},"metricRelabeling":[],"namespace":"","namespaceSelector":{},"scrapeTimeout":"10s"},"tracing":{"enabled":false,"otlpEndpoint":"","otlpProtocol":"grpc","propagators":"tracecontext,baggage","sampler":"parentbased_traceidratio","samplerArg":"1.0","serviceName":"hyperfleet-api"}}` | Monitoring and alerting configuration |
 | monitoring.podMonitoring | object | `{"additionalLabels":{},"enabled":false,"interval":"30s","metricRelabeling":[],"tlsConfig":{"insecureSkipVerify":false}}` | PodMonitoring for Google Managed Prometheus (GMP) scraping |
 | monitoring.podMonitoring.enabled | bool | `false` | Create a PodMonitoring resource |

@@ -210,6 +210,14 @@ spec:
           items:
           - key: ca.crt
             path: ca.crt
+      {{- else if include "hyperfleet-api.builtinPostgresTLS" . }}
+      # Only ca.crt: the API pods never see the server's private key.
+      - name: db-ca
+        secret:
+          secretName: {{ .Values.database.postgresql.tls.secretName }}
+          items:
+          - key: ca.crt
+            path: ca.crt
       {{- end }}
 
       - name: tmp

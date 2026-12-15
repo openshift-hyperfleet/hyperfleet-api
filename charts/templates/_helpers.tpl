@@ -172,15 +172,21 @@ Database environment variables (using secretKeyRef - Kubernetes best practice)
 {{- end }}
 
 {{/*
-Database CA bundle volume mount (ADR-0033). Mounted only for the external
-database at the floor mode (verify-full): the Secret's ca.crt is what
-config.database.ssl.root_cert_file points to. Other modes do not consume a
-CA, and mounting for them would block pods whose Secret legitimately has no
-ca.crt (proxy exception, dev). The built-in PostgreSQL serves no TLS
-(HYPERFLEET-1886 adds it), so it mounts nothing.
+Non-empty when the API connects to the built-in PostgreSQL over TLS.
+*/}}
+{{- define "hyperfleet-api.builtinPostgresTLS" -}}
+{{- if and (not .Values.database.external.enabled) .Values.database.postgresql.enabled .Values.database.postgresql.tls.enabled -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Database CA bundle volume mount (ADR-0033): ca.crt of the external connection
+Secret at verify-full, or of the built-in PostgreSQL's server Secret with TLS.
+Other modes use no CA, and the mount would block pods whose Secret has no ca.crt.
 */}}
 {{- define "hyperfleet-api.databaseCAMount" -}}
-{{- if and .Values.database.external.enabled (eq .Values.config.database.ssl.mode "verify-full") }}
+{{- if or (and .Values.database.external.enabled (eq .Values.config.database.ssl.mode "verify-full")) (include "hyperfleet-api.builtinPostgresTLS" .) }}
 - name: db-ca
   mountPath: /etc/hyperfleet/db-ca
   readOnly: true

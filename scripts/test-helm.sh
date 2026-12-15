@@ -177,6 +177,66 @@ EXPECTED_DB_NAME_REFS=$'db-migrate=my-db-secret:db.name\nhyperfleet-api=my-db-se
 echo "$OUTPUT" | kubeconform_validate
 pass "External database config template"
 
+run_test "built-in PostgreSQL with TLS: server certificate, verify-full and CA mount"
+OUTPUT=$(render \
+  --set database.postgresql.tls.enabled=true \
+  --set database.postgresql.tls.secretName=pg-tls)
+DB_SSL=$(echo "$OUTPUT" | $YQ eval 'select(.kind == "ConfigMap" and .metadata.name == "test-release-hyperfleet-api-config") | .data."config.yaml"' - | $YQ eval '.database.ssl | [.mode, .root_cert_file, .dev_opt_down, .proxy_exception] | join(" ")' -)
+[ "$DB_SSL" = "verify-full /etc/hyperfleet/db-ca/ca.crt false false" ] || fail "expected verify-full with the mounted CA, got: ${DB_SSL:-<missing>}"
+API_SPEC='select(.kind == "Deployment" and .metadata.name == "test-release-hyperfleet-api") | .spec.template.spec'
+# shellcheck disable=SC2016 # $c is a yq variable, not a shell expansion
+CA_MOUNTS=$(echo "$OUTPUT" | $YQ eval "$API_SPEC"' | ((.initContainers // []) + (.containers // [])) | .[] | .name as $c | .volumeMounts[]? | select(.name == "db-ca") | $c + "=" + .mountPath' - | sort)
+EXPECTED_CA_MOUNTS=$'db-migrate=/etc/hyperfleet/db-ca\nhyperfleet-api=/etc/hyperfleet/db-ca'
+[ "$CA_MOUNTS" = "$EXPECTED_CA_MOUNTS" ] || fail "expected db-migrate and hyperfleet-api to mount db-ca, got: ${CA_MOUNTS:-<missing>}"
+CA_VOLUME=$(echo "$OUTPUT" | $YQ eval "$API_SPEC"' | .volumes[] | select(.name == "db-ca") | .secret.secretName + ":" + ([.secret.items[].key] | join(","))' -)
+[ "$CA_VOLUME" = "pg-tls:ca.crt" ] || fail "expected db-ca to project only ca.crt from pg-tls, got: ${CA_VOLUME:-<missing>}"
+PG_SPEC='select(.kind == "Deployment" and .metadata.name == "test-release-hyperfleet-api-postgresql") | .spec.template.spec'
+PG_FSGROUP=$(echo "$OUTPUT" | $YQ eval "$PG_SPEC | .securityContext.fsGroup" -)
+[ "$PG_FSGROUP" = "999" ] || fail "expected the PostgreSQL pod fsGroup 999, got: ${PG_FSGROUP:-<missing>}"
+PG_ARGS=$(echo "$OUTPUT" | $YQ eval "$PG_SPEC"' | .containers[] | select(.name == "postgresql") | .args | join(" ")' -)
+[ "$PG_ARGS" = "-c ssl=on -c ssl_cert_file=/etc/postgresql/tls/tls.crt -c ssl_key_file=/etc/postgresql/tls/tls.key" ] || fail "expected PostgreSQL to start with TLS on, got: ${PG_ARGS:-<missing>}"
+TLS_VOLUME=$(echo "$OUTPUT" | $YQ eval "$PG_SPEC"' | .volumes[] | select(.name == "tls") | .secret | .secretName + ":" + ([.items[].key] | join(",")) + ":" + (.defaultMode | tostring)' -)
+# yq keeps the template's octal literal (0640)
+[ "$TLS_VOLUME" = "pg-tls:tls.crt,tls.key:0640" ] || fail "expected a group-readable tls volume from pg-tls, got: ${TLS_VOLUME:-<missing>}"
+SOCKET_VOLUME=$(echo "$OUTPUT" | $YQ eval "$PG_SPEC"' | .volumes[] | select(.name == "socket") | has("emptyDir")' -)
+[ "$SOCKET_VOLUME" = "true" ] || fail "expected an emptyDir socket volume, got: ${SOCKET_VOLUME:-<missing>}"
+# shellcheck disable=SC2016 # $c is a yq variable, not a shell expansion
+PG_MOUNTS=$(echo "$OUTPUT" | $YQ eval "$PG_SPEC"' | .containers[] | .name as $c | .volumeMounts[] | $c + ":" + .name + "=" + .mountPath' - | sort)
+EXPECTED_PG_MOUNTS=$'postgresql:socket=/var/run/postgresql\npostgresql:tls=/etc/postgresql/tls\ntls-reload:socket=/var/run/postgresql\ntls-reload:tls=/etc/postgresql/tls'
+[ "$PG_MOUNTS" = "$EXPECTED_PG_MOUNTS" ] || fail "expected both PostgreSQL containers to share the tls and socket volumes, got: ${PG_MOUNTS:-<missing>}"
+RELOAD_COMMAND=$(echo "$OUTPUT" | $YQ eval "$PG_SPEC"' | .containers[] | select(.name == "tls-reload") | .command[2]' -)
+assert_contains "$RELOAD_COMMAND" 'pg_reload_conf()' "expected the tls-reload container to reload PostgreSQL"
+RELOAD_SECURITY=$(echo "$OUTPUT" | $YQ eval "$PG_SPEC"' | .containers[] | select(.name == "tls-reload") | .securityContext | (.runAsUser | tostring) + " " + (.runAsNonRoot | tostring) + " " + (.allowPrivilegeEscalation | tostring) + " " + (.readOnlyRootFilesystem | tostring) + " " + .capabilities.drop[0] + " " + .seccompProfile.type' -)
+[ "$RELOAD_SECURITY" = "999 true false true ALL RuntimeDefault" ] || fail "expected tls-reload to run as uid 999 with the chart's restricted security context, got: ${RELOAD_SECURITY:-<missing>}"
+echo "$OUTPUT" | kubeconform_validate
+pass "Built-in PostgreSQL TLS config template"
+
+run_test "built-in PostgreSQL with TLS and persistence mounts both volumes"
+OUTPUT=$(render \
+  --set database.postgresql.tls.enabled=true \
+  --set database.postgresql.tls.secretName=pg-tls \
+  --set database.postgresql.persistence.enabled=true)
+PG_VOLUMES=$(echo "$OUTPUT" | $YQ eval 'select(.kind == "Deployment" and .metadata.name == "test-release-hyperfleet-api-postgresql") | .spec.template.spec.volumes[].name' - | sort)
+[ "$PG_VOLUMES" = $'data\nsocket\ntls' ] || fail "expected data, socket and tls volumes, got: ${PG_VOLUMES:-<missing>}"
+echo "$OUTPUT" | kubeconform_validate
+pass "Built-in PostgreSQL TLS with persistence config template"
+
+run_test "built-in PostgreSQL TLS without secretName fails schema validation"
+if OUTPUT=$(render --set database.postgresql.tls.enabled=true 2>&1); then
+  fail "expected render to fail when TLS is enabled without secretName"
+else
+  assert_contains "$OUTPUT" 'secretName' "expected schema validation error to name secretName"
+fi
+pass "Built-in PostgreSQL TLS requires secretName"
+
+run_test "built-in PostgreSQL without TLS (default) keeps the dev opt-down"
+OUTPUT=$(render)
+assert_contains "$OUTPUT" 'dev_opt_down: true' "expected the dev opt-down by default"
+assert_not_contains "$OUTPUT" 'name: db-ca' "unexpected db-ca mount without TLS"
+assert_not_contains "$OUTPUT" 'ssl=on' "unexpected TLS server argument without TLS"
+assert_not_contains "$OUTPUT" 'name: tls-reload' "unexpected tls-reload container without TLS"
+pass "Built-in PostgreSQL default keeps the dev opt-down"
+
 run_test "dev opt-down is refused on the external database path"
 OUTPUT=$(render \
   --set database.postgresql.enabled=false \
