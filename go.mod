@@ -5,7 +5,7 @@ go 1.26.7
 require (
 	cel.dev/cel-go v0.33.5
 	github.com/DATA-DOG/go-sqlmock v1.5.2
-	github.com/MicahParks/jwkset v0.11.4
+	github.com/MicahParks/jwkset v0.12.0
 	github.com/MicahParks/keyfunc/v3 v3.9.2
 	github.com/brianvoe/gofakeit/v7 v7.19.0
 	github.com/getkin/kin-openapi v0.154.0
